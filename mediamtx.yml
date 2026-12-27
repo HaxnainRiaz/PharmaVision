@@ -1,0 +1,20 @@
+# MediaMTX configuration for Edge Vision (zero-re-encoding H.264 RTSP -> WebRTC)
+# Reference: https://github.com/bluenviron/mediamtx
+# Recommended camera settings: H.264, 20-30 FPS, 1s keyframe interval (GOP=FPS), B-frames OFF.
+
+logLevel: info
+rtsp: yes
+rtspAddress: :8554
+rtmp: no
+hls: no
+webrtc: yes
+webrtcAddress: :8889
+webrtcAllowOrigin: '*'
+webrtcLocalUDPAddress: :8189
+
+api: yes
+apiAddress: 127.0.0.1:9997
+
+paths:
+  all_others:
+    source: publisher

@@ -216,9 +216,11 @@ def health_check() -> dict[str, Any]:
 
 @router.get("/system/status")
 def system_status() -> dict[str, Any]:
+    from backend.app.cameras.hw_decoder import detect_hw_decoders
     return {
         "hardware": get_system_snapshot(),
         "inference": shared_engine.status(),
+        "hw_decoders": detect_hw_decoders(),
         "cameras": camera_manager.get_all_telemetry(),
         "settings": load_settings().model_dump(),
     }

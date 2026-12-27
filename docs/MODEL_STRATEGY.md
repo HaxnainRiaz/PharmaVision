@@ -28,6 +28,20 @@ Pretrained COCO models do **NOT** natively support custom pharmacy classes such 
 
 These classes are explicitly marked as `requires_custom_training: true` in the model registry and dataset strategy.
 
+## Actual Pilot Fine-Tuning Run (Completed)
+
+- **Model ID**: `pharmacy-pilot-yolov8n-320` (fine-tuned from `yolov8n.pt` in isolated `.venv-train`)
+- **Dataset**: `data/datasets/pharmacy_pilot_yolo` (80 train / 24 val synthetic pharmacy images, 7 classes: `medicine_box`, `blister_pack`, `bottle`, `cash_drawer`, `shopping_basket`, `plastic_bag`, `cell_phone`, 10% negative backgrounds)
+- **Measured Validation Metrics** (`models/metadata/pharmacy_pilot_metrics.json`):
+  - **Precision**: `0.8691`
+  - **Recall**: `0.8414`
+  - **mAP@50**: `0.9066`
+  - **mAP@50-95**: `0.7618`
+  - **Epochs / Duration**: 8 epochs in `160.3s` on CPU (`Intel Core i7-10810U`)
+  - **Validation Inference Speed**: `33.7 ms/image` (`imgsz=320`)
+  - **Exported ONNX**: `models/weights/pharmacy_pilot_yolov8n.onnx` (`12.04 MB`)
+- **Honest Limitation**: Trained on synthetic pharmacy scenes only (pilot run). Real store CCTV deployment requires adding real labeled pharmacy footage (Roboflow Universe links returned HTTP `403` without an API key; Mendeley returned `200`).
+
 ## Optimization & Quantization
 
 - Quantization target: INT8 Post-Training Quantization via NNCF (`.venv-opt`) using calibration frames from the target store.

@@ -298,7 +298,7 @@ export default function App() {
             </>
           )}
 
-          {/* LIVE MONITORING */}
+          {/* LIVE MONITORING — Side-by-side: Camera LEFT | Live Activity Log & Evidence RIGHT */}
           {tab === 'live' && (
             <>
               <div className="color-legend">
@@ -310,17 +310,20 @@ export default function App() {
                 <span><i className="swatch" style={{ background: '#22c55e' }} />Cash / Drawer</span>
                 <span><i className="swatch" style={{ background: '#22d3ee' }} />Other</span>
               </div>
-              <div className="grid-2">
-                {cameras.length === 0 && <div className="card empty">No cameras configured yet. Add a webcam or RTSP stream in <strong>Cameras &amp; QR</strong>.</div>}
-                {cameras.map((cam) => {
-                  const camEvents = events
-                    .filter((e) => e.camera_id === cam.id || (!e.camera_id && cam.source_type === 'webcam'))
-                    .filter((e) => !liveLogFilter || e.summary.toLowerCase().includes(liveLogFilter.toLowerCase()) || e.event_type.toLowerCase().includes(liveLogFilter.toLowerCase()))
-                    .slice(0, 25);
-                  return (
-                    <div className="card" key={cam.id}>
+              {cameras.length === 0 && <div className="card empty">No cameras configured yet. Add a webcam or RTSP stream in <strong>Cameras &amp; QR</strong>.</div>}
+              {cameras.map((cam) => {
+                const camEvents = events
+                  .filter((e) => e.camera_id === cam.id || (!e.camera_id && cam.source_type === 'webcam'))
+                  .filter((e) => !liveLogFilter || e.summary.toLowerCase().includes(liveLogFilter.toLowerCase()) || e.event_type.toLowerCase().includes(liveLogFilter.toLowerCase()))
+                  .slice(0, 40);
+                return (
+                  <div className="cam-split" key={cam.id}>
+                    <div className="card">
                       <div className="form-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
-                        <strong>{cam.name}</strong>
+                        <div>
+                          <strong style={{ fontSize: 15 }}>{cam.name}</strong>
+                          <span className="kpi-sub" style={{ marginLeft: 10 }}>{cam.location || cam.source_type}</span>
+                        </div>
                         <span className={`badge ${cam.status}`}>{cam.status}</span>
                       </div>
                       <div className="stream-box">
@@ -328,36 +331,46 @@ export default function App() {
                           ? <img src={`/api/cameras/${cam.id}/stream`} alt={cam.name} />
                           : <span>{cam.last_error || 'Camera offline or waiting for first frame...'}</span>}
                       </div>
-                      <div className="kpi-sub" style={{ marginTop: 8 }}>
-                        Cap: {cam.capture_fps ?? 0} FPS · Preview: {cam.preview_fps ?? 0} FPS · AI: {cam.effective_fps} FPS · Latency: {cam.last_latency_ms}ms · Tracks: {cam.active_tracks} · Dropped: {cam.dropped_frames ?? 0}
-                      </div>
-                      <div style={{ marginTop: 12 }}>
-                        <div className="form-row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                          <strong style={{ fontSize: 12.5 }}>Live Activity Log</strong>
-                          <input placeholder="Filter log..." value={liveLogFilter} onChange={(e) => setLiveLogFilter(e.target.value)} style={{ width: 150, padding: '4px 8px', fontSize: 12 }} />
-                        </div>
-                        <div className="live-log">
-                          {camEvents.length === 0 ? <div className="empty" style={{ padding: 12 }}>No activity recorded for this camera yet.</div> : camEvents.map((e) => (
-                            <div key={e.id} className="live-log-item" onClick={() => { if (e.evidence_image_url) setSelectedEvidence(e); }}>
-                              <span><code>{new Date(e.timestamp).toLocaleTimeString()}</code> — {e.summary}</span>
-                              <span className={`badge ${e.severity}`}>{e.event_type}</span>
-                            </div>
-                          ))}
-                        </div>
+                      <div className="kpi-sub" style={{ marginTop: 10 }}>
+                        Capture: <strong>{cam.capture_fps ?? 0} FPS</strong> · Preview: <strong>{cam.preview_fps ?? 0} FPS</strong> · AI: <strong>{cam.effective_fps} FPS</strong> · Latency: <strong>{cam.last_latency_ms} ms</strong> · Tracks: <strong>{cam.active_tracks}</strong> · Dropped: <strong>{cam.dropped_frames ?? 0}</strong>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-              {selectedEvidence && (
-                <div className="card">
-                  <div className="form-row" style={{ justifyContent: 'space-between' }}>
-                    <strong>Evidence: {selectedEvidence.summary}</strong>
-                    <button className="btn small secondary" onClick={() => setSelectedEvidence(null)}>Close</button>
+
+                    <div className="card" style={{ display: 'flex', flexDirection: 'column' }}>
+                      <div className="form-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                        <strong style={{ fontSize: 14 }}>Live Logs &amp; Reports — {cam.name}</strong>
+                        <input placeholder="Filter logs..." value={liveLogFilter} onChange={(e) => setLiveLogFilter(e.target.value)} style={{ width: 140, padding: '4px 8px', fontSize: 12 }} />
+                      </div>
+                      <div className="live-log" style={{ flex: 1 }}>
+                        {camEvents.length === 0 ? <div className="empty" style={{ padding: 18 }}>No activity recorded for this camera yet.</div> : camEvents.map((e) => (
+                          <div
+                            key={e.id}
+                            className={`live-log-item ${selectedEvidence?.id === e.id ? 'selected' : ''}`}
+                            onClick={() => setSelectedEvidence(e)}
+                          >
+                            <div>
+                              <code>{new Date(e.timestamp).toLocaleTimeString()}</code> — {e.summary}
+                              <div className="kpi-sub">Track: {e.track_id ?? '—'} · Conf: {Math.round((e.confidence || 0) * 100)}% · {e.review_status}</div>
+                            </div>
+                            <span className={`badge ${e.severity}`}>{e.event_type}</span>
+                          </div>
+                        ))}
+                      </div>
+                      {selectedEvidence && (
+                        <div style={{ marginTop: 10, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+                          <div className="form-row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                            <strong style={{ fontSize: 12 }}>Selected Evidence</strong>
+                            <button className="btn small secondary" onClick={() => setSelectedEvidence(null)}>Clear</button>
+                          </div>
+                          {selectedEvidence.evidence_image_url
+                            ? <img src={selectedEvidence.evidence_image_url} alt="Evidence" style={{ width: '100%', maxHeight: 200, objectFit: 'contain', borderRadius: 6, background: '#000' }} />
+                            : <div className="kpi-sub">No image snapshot saved for this event.</div>}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <img src={selectedEvidence.evidence_image_url} alt="Evidence" style={{ maxWidth: 640, width: '100%', borderRadius: 8, objectFit: 'contain' }} />
-                </div>
-              )}
+                );
+              })}
             </>
           )}
 
@@ -545,58 +558,103 @@ export default function App() {
             </div>
           )}
 
-          {/* EVENTS & REVIEW */}
+          {/* EVENTS & REVIEW — Right-side full Event Details & Evidence Panel */}
           {tab === 'events' && (
-            <div className="card">
-              <div className="form-row" style={{ justifyContent: 'space-between' }}>
-                <h3 style={{ margin: 0 }}>Temporal Events &amp; Loss Prevention Review</h3>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <select value={eventFilterSeverity} onChange={(e) => setEventFilterSeverity(e.target.value)}>
-                    <option value="">All severities</option>
-                    <option value="info">Info</option>
-                    <option value="warning">Warning</option>
-                    <option value="alert">Alert</option>
-                  </select>
-                  <select value={eventFilterStatus} onChange={(e) => setEventFilterStatus(e.target.value)}>
-                    <option value="">All review states</option>
-                    <option value="unreviewed">Unreviewed</option>
-                    <option value="verified">Verified</option>
-                    <option value="dismissed">Dismissed</option>
-                    <option value="escalated">Escalated</option>
-                  </select>
-                </div>
-              </div>
-              {events.length === 0 ? <div className="empty">No events recorded yet. Upload a video or start a camera with zones.</div> : (
-                <table>
-                  <thead><tr><th>Time</th><th>Type</th><th>Severity</th><th>Fact Level</th><th>Summary</th><th>Status</th><th>Review</th></tr></thead>
-                  <tbody>
-                    {events.map((e) => (
-                      <tr key={e.id}>
-                        <td>{new Date(e.timestamp).toLocaleString()}</td>
-                        <td>{e.event_type}</td>
-                        <td><span className={`badge ${e.severity}`}>{e.severity}</span></td>
-                        <td>{e.fact_level}</td>
-                        <td>{e.summary}</td>
-                        <td><span className={`badge ${e.review_status}`}>{e.review_status}</span></td>
-                        <td style={{ display: 'flex', gap: 4 }}>
-                          {e.evidence_image_url && <button className="btn small secondary" onClick={() => setSelectedEvidence(e)}>Img</button>}
-                          <button className="btn small" onClick={async () => { await apiFetch(`/events/${e.id}/review`, { method: 'PATCH', body: JSON.stringify({ review_status: 'verified' }) }); loadCore(); }}>Verify</button>
-                          <button className="btn small secondary" onClick={async () => { await apiFetch(`/events/${e.id}/review`, { method: 'PATCH', body: JSON.stringify({ review_status: 'dismissed' }) }); loadCore(); }}>Dismiss</button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-              {selectedEvidence && (
-                <div style={{ marginTop: 16, borderTop: '1px solid var(--border)', paddingTop: 12 }}>
-                  <div className="form-row" style={{ justifyContent: 'space-between' }}>
-                    <strong>Evidence: {selectedEvidence.summary}</strong>
-                    <button className="btn small secondary" onClick={() => setSelectedEvidence(null)}>Close</button>
+            <div className="events-split">
+              <div className="card">
+                <div className="form-row" style={{ justifyContent: 'space-between' }}>
+                  <h3 style={{ margin: 0 }}>Events &amp; Activity Logs ({events.length})</h3>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <select value={eventFilterSeverity} onChange={(e) => setEventFilterSeverity(e.target.value)}>
+                      <option value="">All severities</option>
+                      <option value="info">Info</option>
+                      <option value="warning">Warning</option>
+                      <option value="alert">Alert</option>
+                    </select>
+                    <select value={eventFilterStatus} onChange={(e) => setEventFilterStatus(e.target.value)}>
+                      <option value="">All review states</option>
+                      <option value="unreviewed">Unreviewed</option>
+                      <option value="verified">Verified</option>
+                      <option value="dismissed">Dismissed</option>
+                      <option value="escalated">Escalated</option>
+                    </select>
                   </div>
-                  <img src={selectedEvidence.evidence_image_url} alt="Evidence" style={{ maxWidth: 640, width: '100%', borderRadius: 8 }} />
                 </div>
-              )}
+                {events.length === 0 ? <div className="empty">No events recorded yet. Upload a video or start a camera with zones.</div> : (
+                  <div style={{ maxHeight: '72vh', overflowY: 'auto' }}>
+                    <table>
+                      <thead><tr><th>Time</th><th>Type</th><th>Severity</th><th>Summary</th><th>Status</th></tr></thead>
+                      <tbody>
+                        {events.map((e) => (
+                          <tr
+                            key={e.id}
+                            className={`clickable-row ${selectedEvidence?.id === e.id ? 'selected' : ''}`}
+                            onClick={() => setSelectedEvidence(e)}
+                          >
+                            <td style={{ whiteSpace: 'nowrap' }}>{new Date(e.timestamp).toLocaleString()}</td>
+                            <td>{e.event_type}</td>
+                            <td><span className={`badge ${e.severity}`}>{e.severity}</span></td>
+                            <td>{e.summary}</td>
+                            <td><span className={`badge ${e.review_status}`}>{e.review_status}</span></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              <div className="card sticky-panel">
+                <div className="form-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                  <h3 style={{ margin: 0 }}>Event Details &amp; Evidence</h3>
+                  {selectedEvidence && <button className="btn small secondary" onClick={() => setSelectedEvidence(null)}>Clear</button>}
+                </div>
+                {!selectedEvidence ? (
+                  <div className="empty">Click any event row on the left to inspect its full evidence image, metadata, and review controls here.</div>
+                ) : (
+                  <>
+                    {selectedEvidence.evidence_image_url ? (
+                      <img
+                        src={selectedEvidence.evidence_image_url}
+                        alt="Event Evidence"
+                        style={{ width: '100%', maxHeight: 300, objectFit: 'contain', borderRadius: 8, background: '#000', border: '1px solid var(--border)' }}
+                      />
+                    ) : (
+                      <div className="notice">No evidence image was captured for this event.</div>
+                    )}
+                    <div className="detail-kv">
+                      <span>Event ID</span><td><code style={{ fontSize: 11 }}>{selectedEvidence.id}</code></td>
+                      <span>Timestamp</span><td>{new Date(selectedEvidence.timestamp).toLocaleString()}</td>
+                      <span>Event Type</span><td><strong>{selectedEvidence.event_type}</strong></td>
+                      <span>Severity</span><td><span className={`badge ${selectedEvidence.severity}`}>{selectedEvidence.severity}</span></td>
+                      <span>Fact Level</span><td>{selectedEvidence.fact_level}</td>
+                      <span>Confidence</span><td>{Math.round((selectedEvidence.confidence || 0) * 100)}% (uncertainty {Math.round((selectedEvidence.uncertainty || 0) * 100)}%)</td>
+                      <span>Track / Visit</span><td>Track #{selectedEvidence.track_id ?? '—'} · Visit {selectedEvidence.visit_id ? selectedEvidence.visit_id.slice(0, 8) : '—'}</td>
+                      <span>Zone</span><td>{selectedEvidence.zone_name || '—'}</td>
+                      <span>Transaction</span><td>{selectedEvidence.transaction_id || 'Unmatched / None'}</td>
+                      <span>Review Status</span><td><span className={`badge ${selectedEvidence.review_status}`}>{selectedEvidence.review_status}</span></td>
+                    </div>
+                    <p style={{ fontSize: 13, color: '#cbd5e1', margin: '8px 0 12px' }}>{selectedEvidence.summary}</p>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button className="btn small" onClick={async () => {
+                        const updated = await apiFetch(`/events/${selectedEvidence.id}/review`, { method: 'PATCH', body: JSON.stringify({ review_status: 'verified' }) });
+                        setSelectedEvidence(updated);
+                        loadCore();
+                      }}>Verify</button>
+                      <button className="btn small secondary" onClick={async () => {
+                        const updated = await apiFetch(`/events/${selectedEvidence.id}/review`, { method: 'PATCH', body: JSON.stringify({ review_status: 'dismissed' }) });
+                        setSelectedEvidence(updated);
+                        loadCore();
+                      }}>Dismiss</button>
+                      <button className="btn small danger" onClick={async () => {
+                        const updated = await apiFetch(`/events/${selectedEvidence.id}/review`, { method: 'PATCH', body: JSON.stringify({ review_status: 'escalated' }) });
+                        setSelectedEvidence(updated);
+                        loadCore();
+                      }}>Escalate</button>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
           )}
 
@@ -711,6 +769,22 @@ export default function App() {
                   <strong>Custom Pharmacy Classes (require fine-tuning):</strong>
                   <div className="kpi-sub">{(modelsData?.registry?.custom_pharmacy_classes || []).map((c: any) => c.name).join(', ')}</div>
                 </div>
+                {(modelsData?.registry?.training_runs || []).length > 0 && (
+                  <div style={{ marginTop: 14, borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+                    <h3 style={{ marginBottom: 6 }}>Actual Training Runs</h3>
+                    {modelsData.registry.training_runs.map((tr: any) => (
+                      <div key={tr.model_id} style={{ fontSize: 12 }}>
+                        <strong>{tr.model_id}</strong> ({tr.epochs} epochs, {tr.duration_seconds}s, {tr.onnx_size_mb} MB ONNX)
+                        <div className="kpi-sub">
+                          Precision: <strong>{tr.precision}</strong> · Recall: <strong>{tr.recall}</strong> · mAP50: <strong>{tr.mAP50}</strong> · mAP50-95: <strong>{tr.mAP50_95}</strong>
+                        </div>
+                        <div className="kpi-sub">Dataset: {tr.dataset}</div>
+                        <div className="kpi-sub">Classes: {(tr.classes || []).join(', ')}</div>
+                        <div className="notice" style={{ marginTop: 8, marginBottom: 0 }}>{tr.honest_limitation}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="card">
                 <h3>Hardware &amp; Engine Health</h3>

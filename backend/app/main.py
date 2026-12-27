@@ -70,6 +70,24 @@ async def ws_telemetry(websocket: WebSocket):
         pass
 
 
+@app.websocket("/ws/detections/{camera_id}")
+async def ws_camera_detections(websocket: WebSocket, camera_id: str):
+    """Decoupled normalized bounding-box metadata stream (no Base64/JPEG frame transport)."""
+    await websocket.accept()
+    try:
+        while True:
+            worker = camera_manager.get_worker(camera_id)
+            if worker:
+                await websocket.send_json(worker.get_latest_detections_meta())
+            else:
+                await websocket.send_json({"camera_id": camera_id, "timestamp": 0, "boxes": []})
+            await asyncio.sleep(0.25)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+
+
 @app.get("/mobile-pair/{token}", response_class=HTMLResponse)
 def mobile_pair_page(token: str) -> str:
     """Secure mobile browser camera page with front/rear toggle, resolution picker, and status indicators."""

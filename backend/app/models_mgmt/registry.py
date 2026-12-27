@@ -44,4 +44,14 @@ def load_registry() -> dict[str, Any]:
 
     data["supported_coco_classes"] = sorted(RETAIL_SUPPORTED_COCO_CLASSES)
     data["custom_pharmacy_classes"] = CUSTOM_PHARMACY_CLASSES
+
+    pilot_metrics_path = METADATA_DIR / "pharmacy_pilot_metrics.json"
+    if pilot_metrics_path.exists():
+        try:
+            pilot = json.loads(pilot_metrics_path.read_text(encoding="utf-8"))
+            data["training_runs"] = [pilot]
+        except Exception:
+            data["training_runs"] = []
+    else:
+        data["training_runs"] = []
     return data

@@ -411,6 +411,33 @@ class CameraWorker:
         with self._state_lock:
             return self._latest_jpeg
 
+    def get_latest_detections_meta(self) -> dict[str, Any]:
+        """Return normalized detection metadata for decoupled WebSocket overlay rendering."""
+        with self._state_lock:
+            th, tw = self._tracks_frame_shape
+            boxes = []
+            for t in self._latest_tracks:
+                x1, y1, x2, y2 = t["bbox"]
+                boxes.append({
+                    "track_id": t["track_id"],
+                    "class_name": t["class_name"],
+                    "confidence": t["confidence"],
+                    "color": t.get("color", "#22d3ee"),
+                    "bbox_norm": [
+                        round(float(x1) / max(tw, 1), 4),
+                        round(float(y1) / max(th, 1), 4),
+                        round(float(x2) / max(tw, 1), 4),
+                        round(float(y2) / max(th, 1), 4),
+                    ],
+                })
+            return {
+                "camera_id": self.camera_id,
+                "timestamp": time.time(),
+                "frame_age_ms": self._frame_age_ms,
+                "ai_fps": self._effective_fps,
+                "boxes": boxes,
+            }
+
     def get_telemetry(self) -> dict[str, Any]:
         with self._state_lock:
             return {
