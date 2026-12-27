@@ -1,0 +1,34 @@
+name: balanced
+description: "Balanced profile for mid-range quad-core+ CPUs with 8-16 GB RAM."
+inference:
+  engine: openvino
+  fallback_engine: onnxruntime
+  device: AUTO
+  model_id: yolox-nano-416
+  input_width: 416
+  input_height: 416
+  confidence_threshold: 0.35
+  nms_threshold: 0.45
+  num_threads: 4
+  num_streams: 2
+scheduler:
+  max_cameras: 4
+  base_detection_fps: 5.0
+  min_detection_fps: 1.5
+  motion_triggered: true
+  motion_threshold: 0.012
+  queue_max_size: 8
+  cpu_throttle_percent: 80.0
+  ram_throttle_percent: 85.0
+  frame_substream_width: 640
+  frame_substream_height: 360
+evidence:
+  pre_event_seconds: 5
+  post_event_seconds: 7
+  jpeg_quality: 82
+  retention_days: 14
+  max_disk_gb: 15.0
+sqlite:
+  journal_mode: WAL
+  cache_size_kb: 32768
+  synchronous: NORMAL

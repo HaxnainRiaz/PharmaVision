@@ -1,0 +1,34 @@
+name: low_end
+description: "Optimized for Intel Core i5-7300U, 8 GB RAM, Intel HD Graphics 620. Leaves headroom for pharmacy POS/billing software."
+inference:
+  engine: openvino
+  fallback_engine: onnxruntime
+  device: CPU
+  model_id: yolox-nano-416
+  input_width: 416
+  input_height: 416
+  confidence_threshold: 0.35
+  nms_threshold: 0.45
+  num_threads: 2
+  num_streams: 1
+scheduler:
+  max_cameras: 2
+  base_detection_fps: 2.0
+  min_detection_fps: 0.5
+  motion_triggered: true
+  motion_threshold: 0.015
+  queue_max_size: 4
+  cpu_throttle_percent: 75.0
+  ram_throttle_percent: 80.0
+  frame_substream_width: 640
+  frame_substream_height: 360
+evidence:
+  pre_event_seconds: 3
+  post_event_seconds: 5
+  jpeg_quality: 75
+  retention_days: 7
+  max_disk_gb: 5.0
+sqlite:
+  journal_mode: WAL
+  cache_size_kb: 16384
+  synchronous: NORMAL

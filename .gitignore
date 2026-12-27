@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv-app/
+.venv-train/
+.venv-opt/
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.log
+
+# Local Data & Secrets
+data/uploads/*
+data/evidence/*
+data/datasets/*
+data/reports/*
+!data/uploads/.gitkeep
+!data/evidence/.gitkeep
+!data/datasets/.gitkeep
+!data/reports/.gitkeep
+*.db
+*.db-wal
+*.db-shm
+.env
+*.pem
+*.key
+
+# Models (weights downloaded via script; keep metadata tracked)
+models/weights/*
+!models/weights/.gitkeep
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

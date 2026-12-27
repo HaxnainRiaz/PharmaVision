@@ -1,0 +1,34 @@
+name: edge_device
+description: "Portable ARM64 / Raspberry Pi / Linux mini-PC edge profile using ONNX Runtime."
+inference:
+  engine: onnxruntime
+  fallback_engine: onnxruntime
+  device: CPU
+  model_id: yolox-nano-416
+  input_width: 416
+  input_height: 416
+  confidence_threshold: 0.38
+  nms_threshold: 0.45
+  num_threads: 2
+  num_streams: 1
+scheduler:
+  max_cameras: 2
+  base_detection_fps: 1.5
+  min_detection_fps: 0.5
+  motion_triggered: true
+  motion_threshold: 0.02
+  queue_max_size: 2
+  cpu_throttle_percent: 70.0
+  ram_throttle_percent: 75.0
+  frame_substream_width: 480
+  frame_substream_height: 270
+evidence:
+  pre_event_seconds: 3
+  post_event_seconds: 4
+  jpeg_quality: 70
+  retention_days: 5
+  max_disk_gb: 3.0
+sqlite:
+  journal_mode: WAL
+  cache_size_kb: 8192
+  synchronous: NORMAL

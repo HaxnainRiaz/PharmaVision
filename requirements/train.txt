@@ -1,0 +1,13 @@
+# Edge Vision - Model Training Dependencies (OPTIONAL)
+# Isolated environment: .venv-train
+# Only install when running custom fine-tuning (not required on low-end runtime laptop).
+
+torch>=2.4.0
+torchvision>=0.19.0
+pycocotools>=2.0.8
+albumentations>=1.4.18
+opencv-python-headless>=4.10.0
+numpy>=1.26.4,<2.2.0
+PyYAML>=6.0.2
+tqdm>=4.66.0
+tensorboard>=2.17.0

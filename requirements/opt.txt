@@ -1,0 +1,12 @@
+# Edge Vision - Model Optimization & INT8 Quantization Dependencies (OPTIONAL)
+# Isolated environment: .venv-opt
+# Only install when exporting or quantizing models with NNCF / OpenVINO.
+
+openvino>=2024.4.0,<2026.0.0
+nncf>=2.13.0
+onnx>=1.16.0
+onnxruntime>=1.19.2
+onnxslim>=0.1.32
+opencv-python-headless>=4.10.0
+numpy>=1.26.4,<2.2.0
+PyYAML>=6.0.2
