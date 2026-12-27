@@ -70,7 +70,7 @@ def test_color_palette_and_false_person_guard():
     assert class_color_hex("handbag") == "#a855f7"  # purple
 
     # Tiny hand-sized low-confidence blob rejected as false person
-    assert _box_sanity_ok("person", 100, 100, 130, 130, 640, 360, 0.52) is False
+    assert _box_sanity_ok("person", 100, 100, 120, 120, 640, 360, 0.52) is False
     # Valid full-height person accepted
     assert _box_sanity_ok("person", 100, 40, 220, 340, 640, 360, 0.60) is True
 

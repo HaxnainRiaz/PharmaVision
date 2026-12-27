@@ -15,6 +15,7 @@ from backend.app.core.config import REPORTS_DIR, settings
 from backend.app.db.database import SessionLocal
 from backend.app.db.models import Event, VideoJob, Zone
 from backend.app.events.engine import event_engine
+from backend.app.events.interactions import detect_person_item_interactions
 from backend.app.events.zones import ZoneSpec, ZoneStateTracker
 from backend.app.vision.inference import shared_engine
 from backend.app.vision.tracker import ByteTracker
@@ -253,6 +254,105 @@ class VideoJobManager:
         finally:
             with self._lock:
                 self._cancel_flags.pop(job_id, None)
+            db.close()
+
+
+    def generate_tracks_sync(self, job_id: str) -> dict[str, Any]:
+        """Generate synchronized tracks_<job_id>.json for an already-uploaded video job."""
+        db = SessionLocal()
+        try:
+            job = db.query(VideoJob).filter(VideoJob.id == job_id).first()
+            if not job:
+                raise ValueError("Video job not found.")
+            cap = cv2.VideoCapture(job.file_path)
+            if not cap.isOpened():
+                raise ValueError("Could not open uploaded video file.")
+
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+            duration_s = (total_frames / fps) if fps > 0 else 0.0
+            max_w = max(480, settings.profile.scheduler.frame_substream_width)
+            sample_fps = 2.0
+            step = max(1, int(round(fps / sample_fps))) if fps > 0 else 1
+
+            tracker = ByteTracker(min_hits_to_confirm=1)
+            timeline_samples: list[dict[str, Any]] = []
+            event_markers: list[dict[str, Any]] = []
+            seen_track_ids: set[int] = set()
+            seen_interactions: set[tuple[int, int]] = set()
+            frame_idx = 0
+            det_total = 0
+
+            while True:
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    break
+                if frame_idx % step == 0:
+                    oh, ow = frame.shape[:2]
+                    if ow > max_w:
+                        sc = max_w / ow
+                        proc = cv2.resize(frame, (max_w, int(round(oh * sc))), interpolation=cv2.INTER_AREA)
+                    else:
+                        proc = frame
+                    ph, pw = proc.shape[:2]
+                    dets, _lat = shared_engine.detect(proc)
+                    det_total += len(dets)
+                    tracks = tracker.update(dets, return_unconfirmed=True)
+                    video_sec = round(frame_idx / max(fps, 1.0), 2)
+                    norm_tracks = [
+                        {
+                            "track_id": t.track_id,
+                            "class_name": t.class_name,
+                            "confidence": round(t.confidence, 2),
+                            "bbox_norm": [
+                                round(float(t.bbox[0]) / max(pw, 1), 4),
+                                round(float(t.bbox[1]) / max(ph, 1), 4),
+                                round(float(t.bbox[2]) / max(pw, 1), 4),
+                                round(float(t.bbox[3]) / max(ph, 1), 4),
+                            ],
+                            "color": t.to_dict()["color"],
+                        }
+                        for t in tracks
+                    ]
+                    timeline_samples.append({"t": video_sec, "tracks": norm_tracks})
+                    for t in tracks:
+                        if t.track_id not in seen_track_ids and len(event_markers) < 150:
+                            seen_track_ids.add(t.track_id)
+                            evt_type = "person_entered" if t.class_name == "person" else "object_detected"
+                            event_markers.append({
+                                "id": f"mk-{t.track_id}-{int(video_sec * 10)}",
+                                "t": video_sec,
+                                "event_type": evt_type,
+                                "summary": f"Track #{t.track_id} ({t.class_name}, {int(t.confidence * 100)}%) appeared at {video_sec:.1f}s.",
+                                "severity": "warning" if t.class_name in {"knife", "scissors"} else "info",
+                            })
+                    for ie in detect_person_item_interactions(tracks):
+                        pair = (ie["person_track"].track_id, ie["item_track"].track_id)
+                        if pair not in seen_interactions and len(event_markers) < 200:
+                            seen_interactions.add(pair)
+                            event_markers.append({
+                                "id": f"int-{pair[0]}-{pair[1]}-{int(video_sec * 10)}",
+                                "t": video_sec,
+                                "event_type": ie["event_type"],
+                                "summary": f"[{video_sec:.1f}s] {ie['summary']}",
+                                "severity": ie["severity"],
+                            })
+                frame_idx += 1
+            cap.release()
+
+            REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+            tracks_path = REPORTS_DIR / f"tracks_{job.id}.json"
+            payload = {
+                "job_id": job.id,
+                "duration_seconds": round(duration_s, 2),
+                "sample_fps": sample_fps,
+                "detections_count": det_total,
+                "samples": timeline_samples,
+                "markers": event_markers,
+            }
+            tracks_path.write_text(json.dumps(payload), encoding="utf-8")
+            return {"ok": True, "samples": len(timeline_samples), "markers": len(event_markers), "detections_count": det_total}
+        finally:
             db.close()
 
 

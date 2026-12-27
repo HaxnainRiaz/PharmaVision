@@ -44,26 +44,33 @@ CUSTOM_PHARMACY_CLASSES: list[dict[str, object]] = [
     {"name": "receipt", "supported_by_pretrained": False, "requires_custom_training": True},
 ]
 
-# Class-aware confidence thresholds to reduce false positives
-# (e.g., raised hands or phones briefly misclassified as low-confidence "person").
+# Class-aware confidence thresholds tuned for overhead retail CCTV & webcam accuracy.
+# Lower person threshold allows crowded/overhead shoppers to be detected consistently;
+# ByteTrack temporal confirmation prevents 1-frame hand/glove glitches from becoming counted people.
 CLASS_CONFIDENCE_THRESHOLDS: dict[str, float] = {
-    "person": 0.48,
-    "cell phone": 0.36,
-    "bottle": 0.34,
-    "backpack": 0.38,
-    "handbag": 0.38,
-    "suitcase": 0.38,
-    "book": 0.40,
-    "cup": 0.38,
-    "bowl": 0.40,
-    "knife": 0.45,
-    "scissors": 0.45,
-    "medicine_box": 0.35,
-    "blister_pack": 0.35,
-    "medicine_packet": 0.35,
-    "cash_drawer": 0.40,
-    "currency": 0.40,
-    "receipt": 0.40,
+    "person": 0.30,
+    "cell phone": 0.28,
+    "bottle": 0.26,
+    "backpack": 0.32,
+    "handbag": 0.32,
+    "suitcase": 0.48,
+    "book": 0.30,
+    "cup": 0.28,
+    "bowl": 0.30,
+    "knife": 0.35,
+    "scissors": 0.35,
+    "apple": 0.30,
+    "orange": 0.30,
+    "banana": 0.30,
+    "sandwich": 0.30,
+    "cake": 0.30,
+    "donut": 0.35,
+    "medicine_box": 0.30,
+    "blister_pack": 0.30,
+    "medicine_packet": 0.30,
+    "cash_drawer": 0.35,
+    "currency": 0.35,
+    "receipt": 0.35,
 }
 
 # Color-coded overlay palette (OpenCV BGR and UI Hex)

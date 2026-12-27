@@ -2,6 +2,42 @@
   "schema_version": "1.0",
   "models": [
     {
+      "id": "yolov8n-640",
+      "name": "YOLOv8n (Fast Fallback \u2014 COCO 80)",
+      "filename": "yolov8n.onnx",
+      "format": "onnx",
+      "input_size": [
+        640,
+        640
+      ],
+      "version": "8.4.0",
+      "license": "AGPL-3.0 (Ultralytics)",
+      "source_url": "https://github.com/ultralytics/assets/releases/tag/v8.4.0",
+      "sha256": "c8b092aadaf910296b39aeea9051d5eda8929dfa0ef1910ba1565b9bec52824e",
+      "size_mb": 12.23,
+      "status": "ready_fallback",
+      "custom_pharmacy_trained": false,
+      "notes": "Lightweight COCO 80-class detector (~69ms OpenVINO). Detects 8/12+ overhead CCTV shoppers."
+    },
+    {
+      "id": "yolov8s-640",
+      "name": "YOLOv8s (Active Primary \u2014 COCO 80)",
+      "filename": "yolov8s.onnx",
+      "format": "onnx",
+      "input_size": [
+        640,
+        640
+      ],
+      "version": "8.4.0",
+      "license": "AGPL-3.0 (Ultralytics)",
+      "source_url": "https://github.com/ultralytics/assets/releases/tag/v8.4.0",
+      "sha256": "dbfefdd918328a00beb45ddc4ee61565b235225f43aaa21c5655b7526e96f7f0",
+      "size_mb": 42.77,
+      "status": "active_verified",
+      "custom_pharmacy_trained": false,
+      "notes": "Official Ultralytics COCO 80-class detector. Detects 11/12+ overhead CCTV shoppers on retail_store.webm."
+    },
+    {
       "id": "yolox-nano-416",
       "name": "YOLOX-Nano (COCO 80)",
       "filename": "yolox_nano.onnx",

@@ -724,6 +724,15 @@ def get_video_job_tracks(job_id: str):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+@router.post("/videos/jobs/{job_id}/generate-tracks")
+def generate_video_job_tracks(job_id: str) -> dict[str, Any]:
+    """Generate real synchronized overlay tracks_<job_id>.json for an existing uploaded video."""
+    try:
+        return video_job_manager.generate_tracks_sync(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @router.get("/meta/overlay-palette")
 def get_overlay_palette() -> dict[str, str]:
     from backend.app.vision.coco_classes import OVERLAY_PALETTE_HEX

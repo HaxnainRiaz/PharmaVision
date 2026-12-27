@@ -1,4 +1,9 @@
-"""Hardware-independent shared inference engine (OpenVINO primary, ONNX Runtime fallback)."""
+"""Hardware-independent shared inference engine (OpenVINO primary, ONNX Runtime fallback).
+
+Supports BOTH:
+- YOLOv8 / YOLO11 ONNX models (RGB [0..1] NCHW, output shape [1, 4+C, N])
+- YOLOX-Nano ONNX models (BGR [0..255] NCHW, output shape [1, N, 5+C])
+"""
 
 from __future__ import annotations
 
@@ -37,26 +42,35 @@ class Detection:
 
 
 def yolox_preprocess(image: np.ndarray, input_size: tuple[int, int] = (416, 416)) -> tuple[np.ndarray, float]:
-    """Letterbox image to target size and return CHW float32 tensor + scale ratio."""
+    """Letterbox image (top-left aligned, BGR [0..255]) for YOLOX and return CHW float32 + ratio."""
     h_in, w_in = input_size[1], input_size[0]
-    if len(image.shape) == 3:
-        padded = np.full((h_in, w_in, 3), 114, dtype=np.uint8)
-    else:
-        padded = np.full((h_in, w_in), 114, dtype=np.uint8)
+    padded = np.full((h_in, w_in, 3), 114, dtype=np.uint8) if image.ndim == 3 else np.full((h_in, w_in), 114, dtype=np.uint8)
     ratio = min(h_in / image.shape[0], w_in / image.shape[1])
     resized = cv2.resize(
         image,
-        (int(image.shape[1] * ratio), int(image.shape[0] * ratio)),
+        (int(round(image.shape[1] * ratio)), int(round(image.shape[0] * ratio))),
         interpolation=cv2.INTER_LINEAR,
     )
     padded[: resized.shape[0], : resized.shape[1]] = resized
-    tensor = padded.transpose((2, 0, 1))
-    tensor = np.ascontiguousarray(tensor, dtype=np.float32)
+    tensor = np.ascontiguousarray(padded.transpose((2, 0, 1)), dtype=np.float32)
+    return np.expand_dims(tensor, axis=0), ratio
+
+
+def yolov8_preprocess(image: np.ndarray, input_size: tuple[int, int] = (640, 640)) -> tuple[np.ndarray, float]:
+    """Letterbox image (top-left aligned, RGB [0..1]) for Ultralytics YOLOv8/11 ONNX."""
+    h_in, w_in = input_size[1], input_size[0]
+    padded = np.full((h_in, w_in, 3), 114, dtype=np.uint8)
+    ratio = min(h_in / image.shape[0], w_in / image.shape[1])
+    rw = max(1, int(round(image.shape[1] * ratio)))
+    rh = max(1, int(round(image.shape[0] * ratio)))
+    resized = cv2.resize(image, (rw, rh), interpolation=cv2.INTER_LINEAR)
+    padded[:rh, :rw] = resized
+    rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
+    tensor = np.ascontiguousarray(rgb.transpose((2, 0, 1)), dtype=np.float32) / 255.0
     return np.expand_dims(tensor, axis=0), ratio
 
 
 def _yolox_decode(outputs: np.ndarray, input_size: tuple[int, int], p6: bool = False) -> np.ndarray:
-    """Decode raw YOLOX grid outputs into center-x, center-y, w, h, obj, class probs."""
     strides = [8, 16, 32] if not p6 else [8, 16, 32, 64]
     grids = []
     expanded_strides = []
@@ -76,11 +90,7 @@ def _yolox_decode(outputs: np.ndarray, input_size: tuple[int, int], p6: bool = F
 
 
 def _nms(boxes: np.ndarray, scores: np.ndarray, nms_thr: float) -> list[int]:
-    """Class-agnostic fast NMS."""
-    x1 = boxes[:, 0]
-    y1 = boxes[:, 1]
-    x2 = boxes[:, 2]
-    y2 = boxes[:, 3]
+    x1, y1, x2, y2 = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
     areas = np.maximum(0.0, x2 - x1 + 1) * np.maximum(0.0, y2 - y1 + 1)
     order = scores.argsort()[::-1]
     keep: list[int] = []
@@ -114,7 +124,7 @@ def _multiclass_nms(boxes: np.ndarray, scores: np.ndarray, class_ids: np.ndarray
 
 
 def _box_sanity_ok(class_name: str, x1: float, y1: float, x2: float, y2: float, w_orig: int, h_orig: int, conf: float) -> bool:
-    """Reject obvious single-object false positives (e.g., tiny hand blob misclassified as person)."""
+    """Reject tiny degenerate noise while preserving distant overhead CCTV shoppers."""
     bw = x2 - x1
     bh = y2 - y1
     if bw < 6 or bh < 6:
@@ -122,12 +132,11 @@ def _box_sanity_ok(class_name: str, x1: float, y1: float, x2: float, y2: float, 
     frame_area = max(float(w_orig * h_orig), 1.0)
     area_ratio = (bw * bh) / frame_area
     if class_name == "person":
-        # Tiny low-confidence blobs (< 0.8% of frame) are typically hands/objects, not people
-        if area_ratio < 0.008 and conf < 0.72:
+        # Allow distant overhead CCTV shoppers (>= 0.25% of frame), reject tiny hand/glove noise
+        if area_ratio < 0.0025 and conf < 0.65:
             return False
-        # Extremely narrow horizontal slivers are rarely valid people
         aspect = bh / max(bw, 1.0)
-        if aspect < 0.30 and conf < 0.75:
+        if aspect < 0.25 and conf < 0.72:
             return False
     return True
 
@@ -137,12 +146,11 @@ def yolox_postprocess(
     ratio: float,
     orig_shape: tuple[int, int],
     input_size: tuple[int, int] = (416, 416),
-    conf_thr: float = 0.35,
+    conf_thr: float = 0.30,
     nms_thr: float = 0.45,
     class_names: list[str] = COCO_CLASSES,
     use_class_thresholds: bool = True,
 ) -> list[Detection]:
-    """Convert YOLOX model output tensor into filtered Detection objects."""
     preds = _yolox_decode(raw_output, input_size)[0]
     boxes = preds[:, :4]
     scores = preds[:, 4:5] * preds[:, 5:]
@@ -164,6 +172,60 @@ def yolox_postprocess(
     boxes_xyxy = boxes_xyxy[valid]
     class_scores = class_scores[valid]
     class_ids = class_ids[valid]
+    keep = _multiclass_nms(boxes_xyxy, class_scores, class_ids, nms_thr)
+
+    h_orig, w_orig = orig_shape
+    results: list[Detection] = []
+    for idx in keep:
+        cid = int(class_ids[idx])
+        cname = class_names[cid] if 0 <= cid < len(class_names) else f"class_{cid}"
+        score = float(class_scores[idx])
+        req_thr = CLASS_CONFIDENCE_THRESHOLDS.get(cname, conf_thr) if use_class_thresholds else conf_thr
+        if score < req_thr:
+            continue
+        x1, y1, x2, y2 = boxes_xyxy[idx]
+        x1 = float(np.clip(x1, 0, w_orig))
+        y1 = float(np.clip(y1, 0, h_orig))
+        x2 = float(np.clip(x2, 0, w_orig))
+        y2 = float(np.clip(y2, 0, h_orig))
+        if not _box_sanity_ok(cname, x1, y1, x2, y2, w_orig, h_orig, score):
+            continue
+        results.append(Detection(bbox=(x1, y1, x2, y2), confidence=score, class_id=cid, class_name=cname))
+    return results
+
+
+def yolov8_postprocess(
+    raw_output: np.ndarray,
+    ratio: float,
+    orig_shape: tuple[int, int],
+    conf_thr: float = 0.28,
+    nms_thr: float = 0.45,
+    class_names: list[str] = COCO_CLASSES,
+    use_class_thresholds: bool = True,
+) -> list[Detection]:
+    """Decode Ultralytics YOLOv8/11 ONNX output [1, 4+C, N] into Detection objects."""
+    preds = np.squeeze(raw_output, axis=0)
+    if preds.shape[0] < preds.shape[1]:
+        preds = preds.T  # -> [N, 4+C]
+    boxes = preds[:, :4]  # cx, cy, w, h in letterboxed input pixels
+    scores = preds[:, 4:]
+
+    class_ids = scores.argmax(axis=1)
+    class_scores = scores[np.arange(scores.shape[0]), class_ids]
+    min_pre_thr = min(conf_thr, 0.20) if use_class_thresholds else conf_thr
+    valid = class_scores >= min_pre_thr
+    if not np.any(valid):
+        return []
+
+    boxes = boxes[valid]
+    class_scores = class_scores[valid]
+    class_ids = class_ids[valid]
+
+    boxes_xyxy = np.empty_like(boxes)
+    boxes_xyxy[:, 0] = (boxes[:, 0] - boxes[:, 2] * 0.5) / max(ratio, 1e-6)
+    boxes_xyxy[:, 1] = (boxes[:, 1] - boxes[:, 3] * 0.5) / max(ratio, 1e-6)
+    boxes_xyxy[:, 2] = (boxes[:, 0] + boxes[:, 2] * 0.5) / max(ratio, 1e-6)
+    boxes_xyxy[:, 3] = (boxes[:, 1] + boxes[:, 3] * 0.5) / max(ratio, 1e-6)
 
     keep = _multiclass_nms(boxes_xyxy, class_scores, class_ids, nms_thr)
     h_orig, w_orig = orig_shape
@@ -187,9 +249,8 @@ def yolox_postprocess(
 
 
 class InferenceBackend(ABC):
-    """Hardware-independent object detector backend interface."""
-
     engine_name: str = "abstract"
+    input_shape: tuple[int, int] = (416, 416)
 
     @abstractmethod
     def load(self, model_path: Path, input_size: tuple[int, int], num_threads: int, device: str) -> None:
@@ -210,27 +271,31 @@ class OpenVINOBackend(InferenceBackend):
 
     def __init__(self) -> None:
         self._compiled_model = None
-        self._input_name: str | None = None
         self._output_layer = None
+        self.input_shape = (416, 416)
 
     def load(self, model_path: Path, input_size: tuple[int, int], num_threads: int, device: str = "CPU") -> None:
         import openvino as ov
 
         core = ov.Core()
         model = core.read_model(str(model_path))
+        in_shape = model.input(0).get_partial_shape()
+        if len(in_shape) == 4 and in_shape[2].is_static and in_shape[3].is_static:
+            self.input_shape = (int(in_shape[3].get_length()), int(in_shape[2].get_length()))
+        else:
+            self.input_shape = input_size
         config: dict[str, Any] = {}
         if device.upper() == "CPU":
             config["INFERENCE_NUM_THREADS"] = max(1, int(num_threads))
             config["PERFORMANCE_HINT"] = "LATENCY"
         self._compiled_model = core.compile_model(model, device.upper(), config)
         self._output_layer = self._compiled_model.output(0)
-        logger.info("OpenVINO loaded %s on %s (threads=%d)", model_path.name, device, num_threads)
+        logger.info("OpenVINO loaded %s (input=%s, device=%s, threads=%d)", model_path.name, self.input_shape, device, num_threads)
 
     def infer(self, tensor: np.ndarray) -> np.ndarray:
         if self._compiled_model is None:
             raise RuntimeError("OpenVINO backend is not loaded")
-        result = self._compiled_model([tensor])[self._output_layer]
-        return np.asarray(result)
+        return np.asarray(self._compiled_model([tensor])[self._output_layer])
 
     @property
     def is_loaded(self) -> bool:
@@ -243,6 +308,7 @@ class OnnxRuntimeBackend(InferenceBackend):
     def __init__(self) -> None:
         self._session = None
         self._input_name: str | None = None
+        self.input_shape = (416, 416)
 
     def load(self, model_path: Path, input_size: tuple[int, int], num_threads: int, device: str = "CPU") -> None:
         import onnxruntime as ort
@@ -252,14 +318,18 @@ class OnnxRuntimeBackend(InferenceBackend):
         opts.inter_op_num_threads = 1
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         self._session = ort.InferenceSession(str(model_path), sess_options=opts, providers=["CPUExecutionProvider"])
-        self._input_name = self._session.get_inputs()[0].name
-        logger.info("ONNX Runtime loaded %s (threads=%d)", model_path.name, num_threads)
+        inp = self._session.get_inputs()[0]
+        self._input_name = inp.name
+        if len(inp.shape) == 4 and isinstance(inp.shape[2], int) and isinstance(inp.shape[3], int):
+            self.input_shape = (inp.shape[3], inp.shape[2])
+        else:
+            self.input_shape = input_size
+        logger.info("ONNX Runtime loaded %s (input=%s, threads=%d)", model_path.name, self.input_shape, num_threads)
 
     def infer(self, tensor: np.ndarray) -> np.ndarray:
         if self._session is None or self._input_name is None:
             raise RuntimeError("ONNX Runtime backend is not loaded")
-        outputs = self._session.run(None, {self._input_name: tensor})
-        return np.asarray(outputs[0])
+        return np.asarray(self._session.run(None, {self._input_name: tensor})[0])
 
     @property
     def is_loaded(self) -> bool:
@@ -267,12 +337,17 @@ class OnnxRuntimeBackend(InferenceBackend):
 
 
 class SharedInferenceEngine:
-    """Thread-safe singleton inference engine shared across all cameras."""
+    """Thread-safe singleton inference engine shared across all cameras.
+
+    Automatically prefers the strongest available COCO 80-class model:
+    yolov8s.onnx -> yolov8n.onnx -> yolox_nano.onnx
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._backend: InferenceBackend | None = None
         self._model_path: Path | None = None
+        self._model_format: str = "yolox"
         self._input_size: tuple[int, int] = (416, 416)
         self._last_latency_ms: float = 0.0
         self._total_inferences: int = 0
@@ -280,6 +355,8 @@ class SharedInferenceEngine:
 
     def resolve_model_path(self) -> Path:
         candidates = [
+            WEIGHTS_DIR / "yolov8s.onnx",
+            WEIGHTS_DIR / "yolov8n.onnx",
             WEIGHTS_DIR / "yolox_nano.xml",
             WEIGHTS_DIR / "yolox_nano.onnx",
         ]
@@ -288,17 +365,18 @@ class SharedInferenceEngine:
                 return path
         return WEIGHTS_DIR / "yolox_nano.onnx"
 
-    def ensure_loaded(self, force_engine: str | None = None) -> bool:
+    def ensure_loaded(self, force_engine: str | None = None, model_override: Path | None = None) -> bool:
         with self._lock:
-            if self._backend is not None and self._backend.is_loaded and force_engine is None:
+            if self._backend is not None and self._backend.is_loaded and force_engine is None and model_override is None:
                 return True
-            model_path = self.resolve_model_path()
+            model_path = model_override or self.resolve_model_path()
             if not model_path.exists():
                 logger.warning("Model file not found at %s", model_path)
                 return False
 
             inf_cfg = settings.profile.inference
-            self._input_size = (inf_cfg.input_width, inf_cfg.input_height)
+            self._model_format = "yolov8" if ("yolov8" in model_path.name.lower() or "yolo11" in model_path.name.lower()) else "yolox"
+            default_sz = (640, 640) if self._model_format == "yolov8" else (inf_cfg.input_width, inf_cfg.input_height)
             preferred = force_engine or inf_cfg.engine
             order = [preferred]
             if inf_cfg.fallback_engine not in order:
@@ -309,12 +387,13 @@ class SharedInferenceEngine:
             for engine_name in order:
                 try:
                     backend: InferenceBackend = OpenVINOBackend() if engine_name == "openvino" else OnnxRuntimeBackend()
-                    backend.load(model_path, self._input_size, inf_cfg.num_threads, inf_cfg.device)
+                    backend.load(model_path, default_sz, inf_cfg.num_threads, inf_cfg.device)
                     self._backend = backend
                     self._model_path = model_path
+                    self._input_size = backend.input_shape
                     return True
                 except Exception as exc:
-                    logger.warning("Failed to load model with %s: %s", engine_name, exc)
+                    logger.warning("Failed to load model %s with %s: %s", model_path.name, engine_name, exc)
             return False
 
     def detect(
@@ -323,14 +402,17 @@ class SharedInferenceEngine:
         conf_thr: float | None = None,
         nms_thr: float | None = None,
     ) -> tuple[list[Detection], float]:
-        """Run detection on a BGR OpenCV frame and return (detections, latency_ms)."""
         if not self.ensure_loaded():
             return [], 0.0
         inf_cfg = settings.profile.inference
-        c_thr = inf_cfg.confidence_threshold if conf_thr is None else conf_thr
+        c_thr = 0.28 if conf_thr is None else conf_thr
         n_thr = inf_cfg.nms_threshold if nms_thr is None else nms_thr
 
-        tensor, ratio = yolox_preprocess(frame, self._input_size)
+        if self._model_format == "yolov8":
+            tensor, ratio = yolov8_preprocess(frame, self._input_size)
+        else:
+            tensor, ratio = yolox_preprocess(frame, self._input_size)
+
         t0 = time.perf_counter()
         with self._lock:
             assert self._backend is not None
@@ -341,7 +423,10 @@ class SharedInferenceEngine:
         self._total_inferences += 1
         self._avg_latency_ms += (latency_ms - self._avg_latency_ms) / self._total_inferences
 
-        dets = yolox_postprocess(raw, ratio, (frame.shape[0], frame.shape[1]), self._input_size, c_thr, n_thr)
+        if self._model_format == "yolov8":
+            dets = yolov8_postprocess(raw, ratio, (frame.shape[0], frame.shape[1]), c_thr, n_thr)
+        else:
+            dets = yolox_postprocess(raw, ratio, (frame.shape[0], frame.shape[1]), self._input_size, c_thr, n_thr)
         return dets, latency_ms
 
     def status(self) -> dict[str, Any]:
@@ -349,6 +434,8 @@ class SharedInferenceEngine:
         return {
             "loaded": bool(self._backend and self._backend.is_loaded),
             "engine": self._backend.engine_name if self._backend else None,
+            "model_format": self._model_format,
+            "model_name": model_path.name if model_path else None,
             "model_path": str(model_path) if model_path else None,
             "model_exists": model_path.exists() if model_path else False,
             "input_size": list(self._input_size),

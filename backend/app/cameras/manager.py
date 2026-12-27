@@ -16,6 +16,7 @@ from backend.app.core.hardware import compute_adaptive_fps
 from backend.app.db.database import SessionLocal
 from backend.app.db.models import Camera, Zone
 from backend.app.events.engine import event_engine
+from backend.app.events.interactions import detect_person_item_interactions
 from backend.app.events.zones import ZoneSpec, ZoneStateTracker
 from backend.app.vision.coco_classes import class_color_bgr
 from backend.app.vision.inference import shared_engine
@@ -340,14 +341,28 @@ class CameraWorker:
                     if len(self._seen_track_ids) > 500:
                         self._seen_track_ids = {t.track_id for t in tracks}
                     db_events.append({
-                        "event_type": "track_observed",
+                        "event_type": "person_entered" if trk.class_name == "person" else "track_observed",
                         "zone": None,
                         "track": trk,
-                        "severity": "info",
+                        "severity": "warning" if trk.class_name in {"knife", "scissors"} else "info",
                         "fact_level": "detected",
                         "summary": f"Track #{trk.track_id} ({trk.class_name}) observed on {self.name}.",
-                        "cooldown_sec": 8.0,
+                        "cooldown_sec": 6.0,
                     })
+
+            # Person-item carrying/holding interactions
+            for ie in detect_person_item_interactions(tracks):
+                pt = ie["person_track"]
+                it = ie["item_track"]
+                db_events.append({
+                    "event_type": ie["event_type"],
+                    "zone": None,
+                    "track": pt,
+                    "severity": ie["severity"],
+                    "fact_level": ie["fact_level"],
+                    "summary": ie["summary"],
+                    "cooldown_sec": 12.0,
+                })
 
             if db_events:
                 db = SessionLocal()

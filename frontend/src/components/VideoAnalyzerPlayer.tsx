@@ -31,9 +31,10 @@ export function VideoAnalyzerPlayer({ jobId, filename, onClose }: { jobId: strin
   const [playbackRate, setPlaybackRate] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
   const [err, setErr] = useState<string | null>(null);
+  const [generating, setGenerating] = useState(false);
   const [classFilter, setClassFilter] = useState('');
 
-  useEffect(() => {
+  const loadTracks = () => {
     setErr(null);
     apiFetch(`/videos/jobs/${jobId}/tracks`)
       .then((data) => {
@@ -41,7 +42,24 @@ export function VideoAnalyzerPlayer({ jobId, filename, onClose }: { jobId: strin
         setMarkers(data.markers || []);
       })
       .catch((e) => setErr(e?.message || 'No synchronized overlay timeline stored for this older video job.'));
+  };
+
+  useEffect(() => {
+    loadTracks();
   }, [jobId]);
+
+  const generateTracksNow = async () => {
+    setGenerating(true);
+    setErr(null);
+    try {
+      await apiFetch(`/videos/jobs/${jobId}/generate-tracks`, { method: 'POST' });
+      loadTracks();
+    } catch (e: any) {
+      setErr(e?.message || 'Failed to generate synchronized overlays.');
+    } finally {
+      setGenerating(false);
+    }
+  };
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.playbackRate = playbackRate;
@@ -143,7 +161,14 @@ export function VideoAnalyzerPlayer({ jobId, filename, onClose }: { jobId: strin
         </div>
       </div>
 
-      {err && <div className="notice">{err}</div>}
+      {err && (
+        <div className="notice" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <span>{err}</span>
+          <button className="btn small" disabled={generating} onClick={generateTracksNow}>
+            {generating ? 'Generating Overlays...' : 'Generate Live Overlays Now'}
+          </button>
+        </div>
+      )}
 
       <div style={{ position: 'relative', background: '#020617', borderRadius: 8, overflow: 'hidden' }}>
         <video
