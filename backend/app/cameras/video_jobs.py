@@ -14,10 +14,13 @@ import cv2
 from backend.app.core.config import REPORTS_DIR, settings
 from backend.app.db.database import SessionLocal
 from backend.app.db.models import Event, VideoJob, Zone
+from backend.app.events.clips import extract_video_clip
 from backend.app.events.engine import event_engine
 from backend.app.events.interactions import detect_person_item_interactions
+from backend.app.events.state_machines import StoreEventStateMachine, TrackObs
 from backend.app.events.zones import ZoneSpec, ZoneStateTracker
 from backend.app.vision.inference import shared_engine
+from backend.app.vision.pose import match_poses_to_observations, shared_pose_engine
 from backend.app.vision.tracker import ByteTracker
 
 logger = logging.getLogger(__name__)
@@ -80,6 +83,7 @@ class VideoJobManager:
 
             tracker = ByteTracker()
             zone_tracker = ZoneStateTracker(camera_id=job.camera_id or f"job-{job.id}")
+            state_machine = StoreEventStateMachine(camera_id=job.camera_id or f"job-{job.id}", has_pos_feed=(settings.pos_mode == "cctv_plus_pos"))
             latencies: list[float] = []
             detections_total = 0
             events_total = 0
@@ -88,6 +92,7 @@ class VideoJobManager:
             seen_track_ids: set[int] = set()
             timeline_samples: list[dict[str, Any]] = []
             event_markers: list[dict[str, Any]] = []
+            clips_saved = 0
 
             while not cancel.is_set():
                 ok, frame = cap.read()
@@ -126,6 +131,55 @@ class VideoJobManager:
                         for t in tracks
                     ]
                     timeline_samples.append({"t": video_sec, "tracks": norm_tracks})
+
+                    # Attach pose keypoints (wrists, hips/pockets, mouth) & run multi-frame state machine
+                    obs_list = [
+                        TrackObs(
+                            track_id=t.track_id,
+                            class_name=t.class_name,
+                            confidence=t.confidence,
+                            bbox_norm=(
+                                float(t.bbox[0]) / max(pw, 1),
+                                float(t.bbox[1]) / max(ph, 1),
+                                float(t.bbox[2]) / max(pw, 1),
+                                float(t.bbox[3]) / max(ph, 1),
+                            ),
+                            timestamp=video_sec,
+                        )
+                        for t in tracks
+                    ]
+                    if any(o.class_name == "person" for o in obs_list) and shared_pose_engine.ensure_loaded():
+                        poses = shared_pose_engine.estimate(proc_frame)
+                        match_poses_to_observations(obs_list, poses)
+
+                    sm_events = state_machine.step(obs_list, zones, video_sec)
+                    for se in sm_events:
+                        rec = event_engine.record_event(
+                            db,
+                            event_type=se["type"],
+                            summary=f"[Video {video_sec:.1f}s] {se['rule_evidence']}",
+                            camera_id=job.camera_id,
+                            zone_id=se.get("zone_id"),
+                            zone_name=se.get("zone"),
+                            track_id=se.get("person_track_id") or se.get("object_track_id"),
+                            severity=se["severity"],
+                            confidence=se.get("confidence", 0.7),
+                            fact_level="inferred" if se["type"].startswith("possible_") else "detected",
+                            details={"video_seconds": video_sec, "rule_evidence": se["rule_evidence"], "model_version": se.get("model_version")},
+                            frame=proc_frame,
+                            source_job_id=job.id,
+                            timestamp=evt_ts,
+                            skip_cooldown=True,
+                        )
+                        if rec:
+                            events_total += 1
+                            if clips_saved < 12 and se["type"] in {"entered", "exited", "item_picked", "item_returned", "checkout", "possible_concealment", "possible_consumption_or_wearing", "weapon_alert", "restricted_zone_entry"}:
+                                clip_name = extract_video_clip(job.file_path, video_sec, rec.id, pre_sec=5.0, post_sec=5.0)
+                                if clip_name:
+                                    rec.evidence_clip_path = clip_name
+                                    db.commit()
+                                    clips_saved += 1
+                            event_markers.append({"id": rec.id, "t": video_sec, "event_type": rec.event_type, "summary": rec.summary, "severity": rec.severity})
 
                     if zones:
                         z_events = zone_tracker.evaluate(zones, tracks, pw, ph, evt_ts.timestamp())

@@ -193,6 +193,7 @@ def _serialize_event(e: Event) -> dict[str, Any]:
         "summary": e.summary,
         "details": json.loads(e.details_json) if e.details_json else None,
         "evidence_image_url": f"/api/evidence/{e.evidence_image_path}" if e.evidence_image_path else None,
+        "evidence_clip_url": f"/api/evidence/{e.evidence_clip_path}" if e.evidence_clip_path else None,
         "transaction_id": e.transaction_id,
         "review_status": e.review_status,
         "review_note": e.review_note,
@@ -206,10 +207,12 @@ def _serialize_event(e: Event) -> dict[str, Any]:
 
 @router.get("/health")
 def health_check() -> dict[str, Any]:
+    from backend.app.vision.pose import shared_pose_engine
     return {
         "status": "ok",
         "app": settings.app_name,
         "inference": shared_engine.status(),
+        "pose": shared_pose_engine.status(),
         "system": get_system_snapshot(),
     }
 
@@ -539,7 +542,8 @@ def get_evidence_file(filename: str):
     path = EVIDENCE_DIR / safe_name
     if not path.exists():
         raise HTTPException(status_code=404, detail="Evidence file not found.")
-    return FileResponse(str(path), media_type="image/jpeg")
+    media_type = "video/mp4" if path.suffix.lower() == ".mp4" else "image/jpeg"
+    return FileResponse(str(path), media_type=media_type)
 
 
 # ---------- Analytics & Reports ----------

@@ -27,12 +27,14 @@ export function VideoAnalyzerPlayer({ jobId, filename, onClose }: { jobId: strin
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [samples, setSamples] = useState<TimelineSample[]>([]);
   const [markers, setMarkers] = useState<EventMarker[]>([]);
+  const [duration, setDuration] = useState(0);
   const [showOverlays, setShowOverlays] = useState(true);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
+  const [filterMode, setFilterMode] = useState<'all' | 'lp' | 'ops'>('all');
+  const [classFilter, setClassFilter] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
-  const [classFilter, setClassFilter] = useState('');
 
   const loadTracks = () => {
     setErr(null);
@@ -40,13 +42,13 @@ export function VideoAnalyzerPlayer({ jobId, filename, onClose }: { jobId: strin
       .then((data) => {
         setSamples(data.samples || []);
         setMarkers(data.markers || []);
+        if (data.duration_seconds) setDuration(data.duration_seconds);
       })
-      .catch((e) => setErr(e?.message || 'No synchronized overlay timeline stored for this older video job.'));
+      .catch((e) => setErr(e?.message || 'No synchronized overlay timeline stored for this video job.'));
   };
 
-  useEffect(() => {
-    loadTracks();
-  }, [jobId]);
+  useEffect(() => { loadTracks(); }, [jobId]);
+  useEffect(() => { if (videoRef.current) videoRef.current.playbackRate = playbackRate; }, [playbackRate]);
 
   const generateTracksNow = async () => {
     setGenerating(true);
@@ -61,11 +63,6 @@ export function VideoAnalyzerPlayer({ jobId, filename, onClose }: { jobId: strin
     }
   };
 
-  useEffect(() => {
-    if (videoRef.current) videoRef.current.playbackRate = playbackRate;
-  }, [playbackRate]);
-
-  // Draw synchronized color-coded bounding boxes matching the video frame time
   useEffect(() => {
     const v = videoRef.current;
     const c = canvasRef.current;
@@ -83,7 +80,6 @@ export function VideoAnalyzerPlayer({ jobId, filename, onClose }: { jobId: strin
         ctx.clearRect(0, 0, c.width, c.height);
         if (showOverlays && samples.length && v.videoWidth > 0 && v.videoHeight > 0) {
           const t = v.currentTime;
-          // Find nearest sample within 1.2s
           let best = samples[0];
           let bestDiff = Math.abs(samples[0].t - t);
           for (let i = 1; i < samples.length; i++) {
@@ -92,20 +88,14 @@ export function VideoAnalyzerPlayer({ jobId, filename, onClose }: { jobId: strin
             if (samples[i].t > t + 1.5) break;
           }
           if (bestDiff <= 1.2) {
-            // Compute actual contained video draw rect (object-fit: contain math!)
             const containerAspect = c.width / c.height;
             const videoAspect = v.videoWidth / v.videoHeight;
             let dw = c.width, dh = c.height, ox = 0, oy = 0;
             if (videoAspect > containerAspect) {
-              dw = c.width;
-              dh = dw / videoAspect;
-              oy = (c.height - dh) / 2;
+              dw = c.width; dh = dw / videoAspect; oy = (c.height - dh) / 2;
             } else {
-              dh = c.height;
-              dw = dh * videoAspect;
-              ox = (c.width - dw) / 2;
+              dh = c.height; dw = dh * videoAspect; ox = (c.width - dw) / 2;
             }
-
             best.tracks
               .filter((tr) => !classFilter || tr.class_name.toLowerCase().includes(classFilter.toLowerCase()))
               .forEach((tr) => {
@@ -114,17 +104,17 @@ export function VideoAnalyzerPlayer({ jobId, filename, onClose }: { jobId: strin
                 const y = oy + y1n * dh;
                 const w = (x2n - x1n) * dw;
                 const h = (y2n - y1n) * dh;
-                const col = tr.color || '#22d3ee';
+                const col = tr.class_name === 'person' ? '#2ee5b0' : (tr.color || '#f4b740');
                 ctx.strokeStyle = col;
                 ctx.lineWidth = 2;
                 ctx.strokeRect(x, y, w, h);
-                const label = `#${tr.track_id} ${tr.class_name} ${Math.round(tr.confidence * 100)}%`;
+                const label = `ID: P${String(tr.track_id).padStart(2, '0')} · ${tr.class_name} ${Math.round(tr.confidence * 100)}%`;
                 ctx.font = 'bold 11px system-ui';
-                const tw = ctx.measureText(label).width + 8;
+                const tw = ctx.measureText(label).width + 10;
                 ctx.fillStyle = col;
-                ctx.fillRect(x, Math.max(0, y - 18), tw, 18);
-                ctx.fillStyle = tr.class_name === 'cell phone' ? '#0f172a' : '#fff';
-                ctx.fillText(label, x + 4, Math.max(13, y - 5));
+                ctx.fillRect(x, Math.max(0, y - 19), tw, 19);
+                ctx.fillStyle = '#062118';
+                ctx.fillText(label, x + 5, Math.max(13, y - 5));
               });
           }
         }
@@ -142,25 +132,14 @@ export function VideoAnalyzerPlayer({ jobId, filename, onClose }: { jobId: strin
     }
   };
 
-  return (
-    <div className="card" style={{ marginTop: 16 }}>
-      <div className="form-row" style={{ justifyContent: 'space-between' }}>
-        <h3 style={{ margin: 0 }}>Analyzed Video Player — {filename}</h3>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <label style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-            <input type="checkbox" checked={showOverlays} onChange={(e) => setShowOverlays(e.target.checked)} /> Overlays
-          </label>
-          <select value={playbackRate} onChange={(e) => setPlaybackRate(Number(e.target.value))}>
-            <option value={0.5}>0.5×</option>
-            <option value={1}>1×</option>
-            <option value={1.5}>1.5×</option>
-            <option value={2}>2×</option>
-          </select>
-          <input placeholder="Filter object..." value={classFilter} onChange={(e) => setClassFilter(e.target.value)} style={{ width: 130 }} />
-          <button className="btn small secondary" onClick={onClose}>Close</button>
-        </div>
-      </div>
+  const lpMarkers = markers.filter((m) => m.severity !== 'info' || m.event_type.includes('carrying') || m.event_type.includes('conceal') || m.event_type.includes('weapon'));
+  const opsMarkers = markers.filter((m) => !lpMarkers.includes(m));
+  const shownMarkers = filterMode === 'lp' ? lpMarkers : (filterMode === 'ops' ? opsMarkers : markers);
+  const uniquePersons = new Set(samples.flatMap((s) => s.tracks.filter((t) => t.class_name === 'person').map((t) => t.track_id))).size;
+  const effectiveDur = Math.max(1, duration || (samples.length ? samples[samples.length - 1].t : 1));
 
+  return (
+    <div style={{ marginTop: 14 }}>
       {err && (
         <div className="notice" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
           <span>{err}</span>
@@ -170,41 +149,97 @@ export function VideoAnalyzerPlayer({ jobId, filename, onClose }: { jobId: strin
         </div>
       )}
 
-      <div style={{ position: 'relative', background: '#020617', borderRadius: 8, overflow: 'hidden' }}>
-        <video
-          ref={videoRef}
-          src={`/api/videos/jobs/${jobId}/media`}
-          controls
-          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-          style={{ width: '100%', maxHeight: '62vh', objectFit: 'contain', display: 'block', background: '#000' }}
-        />
-        <canvas
-          ref={canvasRef}
-          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
-        />
-      </div>
+      <div className="video-layout">
+        <div>
+          <div className="card" style={{ padding: 12 }}>
+            <div style={{ position: 'relative', background: '#02080d', borderRadius: 9, overflow: 'hidden' }}>
+              <video
+                ref={videoRef}
+                src={`/api/videos/jobs/${jobId}/media`}
+                controls
+                onLoadedMetadata={(e) => { if (!duration && e.currentTarget.duration) setDuration(e.currentTarget.duration); }}
+                onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+                style={{ width: '100%', maxHeight: '58vh', objectFit: 'contain', display: 'block', background: '#000' }}
+              />
+              <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
+            </div>
 
-      <div style={{ marginTop: 12 }}>
-        <div className="kpi-sub" style={{ marginBottom: 6 }}>
-          Current time: {currentTime.toFixed(1)}s · Synced samples: {samples.length} · Event markers: {markers.length}
-        </div>
-        {markers.length > 0 && (
-          <div style={{ maxHeight: 200, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 8 }}>
-            <table>
-              <thead><tr><th>Time</th><th>Type</th><th>Summary</th><th></th></tr></thead>
-              <tbody>
-                {markers.map((m) => (
-                  <tr key={m.id}>
-                    <td><code>{m.t.toFixed(1)}s</code></td>
-                    <td><span className={`badge ${m.severity}`}>{m.event_type}</span></td>
-                    <td>{m.summary}</td>
-                    <td><button className="btn small secondary" onClick={() => jumpTo(m.t)}>Jump</button></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="toolbar" style={{ marginTop: 10, marginBottom: 8, justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span className="badge verified">{currentTime.toFixed(1)}s / {effectiveDur.toFixed(1)}s</span>
+                <select value={playbackRate} onChange={(e) => setPlaybackRate(Number(e.target.value))}>
+                  <option value={0.5}>0.5×</option>
+                  <option value={1}>1×</option>
+                  <option value={1.5}>1.5×</option>
+                  <option value={2}>2×</option>
+                </select>
+                <label style={{ flexDirection: 'row', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={showOverlays} onChange={(e) => setShowOverlays(e.target.checked)} /> Detections
+                </label>
+                <input placeholder="Filter object..." value={classFilter} onChange={(e) => setClassFilter(e.target.value)} style={{ width: 130, padding: '5px 9px' }} />
+              </div>
+              <button className="btn small secondary" onClick={onClose}>Close player</button>
+            </div>
+
+            {/* Interactive event scrubber bar matching reference mockup */}
+            <div style={{ position: 'relative', height: 22, background: 'var(--bg-deep)', borderRadius: 6, border: '1px solid var(--border)', marginTop: 6 }}>
+              <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${Math.min(100, (currentTime / effectiveDur) * 100)}%`, background: 'var(--accent-dim)', borderRight: '2px solid var(--accent)' }} />
+              {markers.slice(0, 60).map((m) => (
+                <button
+                  key={m.id}
+                  title={`${m.t.toFixed(1)}s — ${m.summary}`}
+                  onClick={() => jumpTo(m.t)}
+                  style={{
+                    position: 'absolute',
+                    left: `${Math.min(99, (m.t / effectiveDur) * 100)}%`,
+                    top: 4,
+                    width: 8,
+                    height: 12,
+                    borderRadius: 2,
+                    border: 0,
+                    padding: 0,
+                    cursor: 'pointer',
+                    background: m.severity === 'info' ? '#2ee5b0' : '#f4b740',
+                  }}
+                />
+              ))}
+            </div>
           </div>
-        )}
+
+          <div className="grid-4" style={{ marginTop: 14, marginBottom: 0 }}>
+            <div className="kpi-card"><div><div className="kpi-label">Person Tracks</div><div className="kpi-val">{uniquePersons}</div><div className="kpi-sub">Per-video anonymous IDs</div></div></div>
+            <div className="kpi-card"><div><div className="kpi-label">Detected Events</div><div className="kpi-val">{markers.length}</div><div className="kpi-sub">{samples.length} synced samples</div></div></div>
+            <div className="kpi-card"><div><div className="kpi-label">Coverage</div><div className="kpi-val">100%</div><div className="kpi-sub pos">Stored analysis loaded</div></div></div>
+            <div className="kpi-card amber"><div><div className="kpi-label">LP / Review</div><div className="kpi-val">{lpMarkers.length}</div><div className="kpi-sub warn">Flagged for review</div></div></div>
+          </div>
+        </div>
+
+        <div className="card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <h3 style={{ margin: 0 }}>Event timeline</h3>
+            <span className="kpi-sub">{shownMarkers.length} events</span>
+          </div>
+          <div className="filter-tabs">
+            <button className={`filter-tab ${filterMode === 'all' ? 'active' : ''}`} onClick={() => setFilterMode('all')}>All ({markers.length})</button>
+            <button className={`filter-tab ${filterMode === 'lp' ? 'active' : ''}`} onClick={() => setFilterMode('lp')}>Loss Prev ({lpMarkers.length})</button>
+            <button className={`filter-tab ${filterMode === 'ops' ? 'active' : ''}`} onClick={() => setFilterMode('ops')}>Ops ({opsMarkers.length})</button>
+          </div>
+          <div className="feed-list" style={{ maxHeight: 500 }}>
+            {shownMarkers.length === 0 ? <div className="empty">No events in this filter.</div> : shownMarkers.map((m) => (
+              <div key={m.id} className="feed-item" onClick={() => jumpTo(m.t)}>
+                <div>
+                  <div style={{ fontWeight: 600, color: '#fff' }}>
+                    <code style={{ color: 'var(--accent)', marginRight: 6 }}>{m.t.toFixed(1)}s</code>
+                    {m.event_type}
+                  </div>
+                  <div className="ev-sub">{m.summary}</div>
+                </div>
+                <span className={`badge ${m.severity}`}>Jump</span>
+              </div>
+            ))}
+          </div>
+          <div className="kpi-sub" style={{ marginTop: 10 }}>File: {filename}</div>
+        </div>
       </div>
     </div>
   );

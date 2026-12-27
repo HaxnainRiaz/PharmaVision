@@ -15,12 +15,15 @@ from backend.app.core.config import settings
 from backend.app.core.hardware import compute_adaptive_fps
 from backend.app.db.database import SessionLocal
 from backend.app.db.models import Camera, Zone
+from backend.app.events.clips import RollingFrameBuffer, save_live_event_clip_async
 from backend.app.events.engine import event_engine
 from backend.app.events.interactions import detect_person_item_interactions
+from backend.app.events.state_machines import StoreEventStateMachine, TrackObs
 from backend.app.events.zones import ZoneSpec, ZoneStateTracker
 from backend.app.vision.coco_classes import class_color_bgr
 from backend.app.vision.inference import shared_engine
 from backend.app.vision.motion import MotionGate
+from backend.app.vision.pose import match_poses_to_observations, shared_pose_engine
 from backend.app.vision.tracker import ByteTracker
 
 logger = logging.getLogger(__name__)
@@ -126,6 +129,9 @@ class CameraWorker:
         self.tracker = ByteTracker()
         self.motion_gate = MotionGate(threshold=settings.profile.scheduler.motion_threshold)
         self.zone_tracker = ZoneStateTracker(camera_id=camera_id)
+        self.state_machine = StoreEventStateMachine(camera_id=camera_id, has_pos_feed=(settings.pos_mode == "cctv_plus_pos"))
+        self.ring_buffer = RollingFrameBuffer(max_seconds=12.0, approx_fps=6.0)
+        self._last_ring_ts: float = 0.0
 
     def start(self) -> None:
         if self._capture_thread and self._capture_thread.is_alive():
@@ -228,6 +234,11 @@ class CameraWorker:
                         self._latest_raw_ts = now
                         self._latest_raw_seq += 1
 
+                    # Keep bounded 5s+ pre/post rolling clip buffer (~6 FPS, max 640px wide)
+                    if now - self._last_ring_ts >= (1.0 / 6.0):
+                        self.ring_buffer.push(frame, ts=time.time())
+                        self._last_ring_ts = now
+
                     # Smooth preview encoding decoupled from AI FPS
                     if now - last_prev_ts >= preview_interval:
                         with self._state_lock:
@@ -328,11 +339,50 @@ class CameraWorker:
                 self._tracks_frame_shape = (proc_frame.shape[0], proc_frame.shape[1])
 
             # Zone events
-            z_events = self.zone_tracker.evaluate(zones, tracks, proc_frame.shape[1], proc_frame.shape[0], time.time())
+            now_wall = time.time()
+            z_events = self.zone_tracker.evaluate(zones, tracks, proc_frame.shape[1], proc_frame.shape[0], now_wall)
             with self._state_lock:
                 self._zone_counts = self.zone_tracker.current_counts()
 
+            # Build normalized TrackObs & attach pose keypoints (wrists, hips/pockets, mouth)
+            ph, pw = proc_frame.shape[:2]
+            obs_list = [
+                TrackObs(
+                    track_id=t.track_id,
+                    class_name=t.class_name,
+                    confidence=t.confidence,
+                    bbox_norm=(
+                        float(t.bbox[0]) / max(pw, 1),
+                        float(t.bbox[1]) / max(ph, 1),
+                        float(t.bbox[2]) / max(pw, 1),
+                        float(t.bbox[3]) / max(ph, 1),
+                    ),
+                    timestamp=now_wall,
+                )
+                for t in tracks
+            ]
+            if any(o.class_name == "person" for o in obs_list) and shared_pose_engine.ensure_loaded():
+                poses = shared_pose_engine.estimate(proc_frame)
+                match_poses_to_observations(obs_list, poses)
+
+            sm_events = self.state_machine.step(obs_list, zones, now_wall)
+
             db_events: list[dict[str, Any]] = list(z_events)
+            for se in sm_events:
+                db_events.append({
+                    "event_type": se["type"],
+                    "zone": None,
+                    "zone_id_override": se.get("zone_id"),
+                    "zone_name_override": se.get("zone"),
+                    "track": None,
+                    "track_id": se.get("person_track_id") or se.get("object_track_id"),
+                    "severity": se["severity"],
+                    "fact_level": "inferred" if se["type"].startswith("possible_") else "detected",
+                    "summary": se["rule_evidence"],
+                    "review_status": se.get("review_status", "unreviewed"),
+                    "save_clip": se["severity"] in {"warning", "alert"} or se["type"] in {"entered", "exited", "item_picked", "item_returned", "checkout", "possible_concealment", "weapon_alert"},
+                    "cooldown_sec": 3.0,
+                })
 
             # Live activity logs for newly confirmed objects/persons (deduplicated per track_id)
             for trk in tracks:
@@ -370,13 +420,13 @@ class CameraWorker:
                     for ze in db_events:
                         trk = ze.get("track")
                         z = ze.get("zone")
-                        event_engine.record_event(
+                        rec = event_engine.record_event(
                             db,
                             event_type=ze["event_type"],
                             summary=ze["summary"],
                             camera_id=self.camera_id,
-                            zone_id=z.id if z else None,
-                            zone_name=z.name if z else None,
+                            zone_id=z.id if z else ze.get("zone_id_override"),
+                            zone_name=z.name if z else ze.get("zone_name_override"),
                             track_id=trk.track_id if trk else ze.get("track_id"),
                             severity=ze["severity"],
                             confidence=trk.confidence if trk else 0.8,
@@ -389,6 +439,18 @@ class CameraWorker:
                             bbox=tuple(trk.bbox) if trk else None,
                             cooldown_sec=ze.get("cooldown_sec"),
                         )
+                        if rec and ze.get("save_clip"):
+                            def _attach_clip(eid: str, clip_name: str) -> None:
+                                _db = SessionLocal()
+                                try:
+                                    from backend.app.db.models import Event as _Event
+                                    _e = _db.query(_Event).filter(_Event.id == eid).first()
+                                    if _e:
+                                        _e.evidence_clip_path = clip_name
+                                        _db.commit()
+                                finally:
+                                    _db.close()
+                            save_live_event_clip_async(self.ring_buffer, rec.id, now_wall, pre_sec=5.0, post_sec=5.0, on_done=_attach_clip)
                 finally:
                     db.close()
 
