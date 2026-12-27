@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatSeconds } from './api';
 import { EChart } from './components/EChart';
+import { VideoAnalyzerPlayer } from './components/VideoAnalyzerPlayer';
 
 type TabKey =
   | 'overview'
@@ -66,6 +67,8 @@ export default function App() {
   const [eventFilterStatus, setEventFilterStatus] = useState('');
   const [eventFilterSeverity, setEventFilterSeverity] = useState('');
   const [selectedEvidence, setSelectedEvidence] = useState<any>(null);
+  const [activePlayerJob, setActivePlayerJob] = useState<any>(null);
+  const [liveLogFilter, setLiveLogFilter] = useState('');
   const [uploadCamId, setUploadCamId] = useState('');
   const [daysWindow, setDaysWindow] = useState(7);
 
@@ -297,25 +300,65 @@ export default function App() {
 
           {/* LIVE MONITORING */}
           {tab === 'live' && (
-            <div className="grid-2">
-              {cameras.length === 0 && <div className="card empty">No cameras configured yet. Add a webcam or RTSP stream in <strong>Cameras &amp; QR</strong>.</div>}
-              {cameras.map((cam) => (
-                <div className="card" key={cam.id}>
-                  <div className="form-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
-                    <strong>{cam.name}</strong>
-                    <span className={`badge ${cam.status}`}>{cam.status}</span>
+            <>
+              <div className="color-legend">
+                <strong>Overlay colors:</strong>
+                <span><i className="swatch" style={{ background: '#3b82f6' }} />Person</span>
+                <span><i className="swatch" style={{ background: '#facc15' }} />Phone</span>
+                <span><i className="swatch" style={{ background: '#ef4444' }} />Medicine / Bottle / Product</span>
+                <span><i className="swatch" style={{ background: '#a855f7' }} />Bag / Backpack</span>
+                <span><i className="swatch" style={{ background: '#22c55e' }} />Cash / Drawer</span>
+                <span><i className="swatch" style={{ background: '#22d3ee' }} />Other</span>
+              </div>
+              <div className="grid-2">
+                {cameras.length === 0 && <div className="card empty">No cameras configured yet. Add a webcam or RTSP stream in <strong>Cameras &amp; QR</strong>.</div>}
+                {cameras.map((cam) => {
+                  const camEvents = events
+                    .filter((e) => e.camera_id === cam.id || (!e.camera_id && cam.source_type === 'webcam'))
+                    .filter((e) => !liveLogFilter || e.summary.toLowerCase().includes(liveLogFilter.toLowerCase()) || e.event_type.toLowerCase().includes(liveLogFilter.toLowerCase()))
+                    .slice(0, 25);
+                  return (
+                    <div className="card" key={cam.id}>
+                      <div className="form-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                        <strong>{cam.name}</strong>
+                        <span className={`badge ${cam.status}`}>{cam.status}</span>
+                      </div>
+                      <div className="stream-box">
+                        {cam.status === 'online'
+                          ? <img src={`/api/cameras/${cam.id}/stream`} alt={cam.name} />
+                          : <span>{cam.last_error || 'Camera offline or waiting for first frame...'}</span>}
+                      </div>
+                      <div className="kpi-sub" style={{ marginTop: 8 }}>
+                        Cap: {cam.capture_fps ?? 0} FPS · Preview: {cam.preview_fps ?? 0} FPS · AI: {cam.effective_fps} FPS · Latency: {cam.last_latency_ms}ms · Tracks: {cam.active_tracks} · Dropped: {cam.dropped_frames ?? 0}
+                      </div>
+                      <div style={{ marginTop: 12 }}>
+                        <div className="form-row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                          <strong style={{ fontSize: 12.5 }}>Live Activity Log</strong>
+                          <input placeholder="Filter log..." value={liveLogFilter} onChange={(e) => setLiveLogFilter(e.target.value)} style={{ width: 150, padding: '4px 8px', fontSize: 12 }} />
+                        </div>
+                        <div className="live-log">
+                          {camEvents.length === 0 ? <div className="empty" style={{ padding: 12 }}>No activity recorded for this camera yet.</div> : camEvents.map((e) => (
+                            <div key={e.id} className="live-log-item" onClick={() => { if (e.evidence_image_url) setSelectedEvidence(e); }}>
+                              <span><code>{new Date(e.timestamp).toLocaleTimeString()}</code> — {e.summary}</span>
+                              <span className={`badge ${e.severity}`}>{e.event_type}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {selectedEvidence && (
+                <div className="card">
+                  <div className="form-row" style={{ justifyContent: 'space-between' }}>
+                    <strong>Evidence: {selectedEvidence.summary}</strong>
+                    <button className="btn small secondary" onClick={() => setSelectedEvidence(null)}>Close</button>
                   </div>
-                  <div className="stream-box">
-                    {cam.status === 'online'
-                      ? <img src={`/api/cameras/${cam.id}/stream`} alt={cam.name} />
-                      : <span>{cam.last_error || 'Camera offline or waiting for first frame...'}</span>}
-                  </div>
-                  <div className="kpi-sub" style={{ marginTop: 8 }}>
-                    FPS: {cam.effective_fps} · Latency: {cam.last_latency_ms}ms · Active tracks: {cam.active_tracks} · Reconnects: {cam.reconnect_count}
-                  </div>
+                  <img src={selectedEvidence.evidence_image_url} alt="Evidence" style={{ maxWidth: 640, width: '100%', borderRadius: 8, objectFit: 'contain' }} />
                 </div>
-              ))}
-            </div>
+              )}
+            </>
           )}
 
           {/* CAMERAS & QR PAIRING */}
@@ -376,7 +419,10 @@ export default function App() {
                 {qrResult && (
                   <div style={{ textAlign: 'center', margin: '12px 0' }}>
                     <img src={qrResult.qr_data_url} alt="Pairing QR" style={{ width: 180, height: 180, background: '#fff', padding: 6, borderRadius: 8 }} />
-                    <div className="kpi-sub" style={{ marginTop: 8 }}>URL: <code>{qrResult.pairing_url}</code> (LAN IP: {qrResult.lan_ip})</div>
+                    <div className="kpi-sub" style={{ marginTop: 8 }}>HTTPS URL: <code>{qrResult.pairing_url}</code> (LAN IP: {qrResult.lan_ip})</div>
+                    <div style={{ marginTop: 8 }}>
+                      <a className="btn small secondary" href="/api/pairing/cert.crt">Download Local TLS Cert</a>
+                    </div>
                     <ul style={{ textAlign: 'left', fontSize: 12, color: '#94a3b8' }}>
                       {(qrResult.notes || []).map((n: string, i: number) => <li key={i}>{n}</li>)}
                     </ul>
@@ -592,12 +638,20 @@ export default function App() {
                         <td>{j.avg_latency_ms ? `${j.avg_latency_ms}ms` : '—'}</td>
                         <td style={{ display: 'flex', gap: 6 }}>
                           {j.status === 'running' && <button className="btn small danger" onClick={() => apiFetch(`/videos/jobs/${j.id}/cancel`, { method: 'POST' })}>Cancel</button>}
+                          {j.status === 'completed' && <button className="btn small" onClick={() => setActivePlayerJob(j)}>Play + Overlays</button>}
                           {j.report_url && <a className="btn small secondary" href={j.report_url} target="_blank" rel="noreferrer">Report</a>}
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
+              )}
+              {activePlayerJob && (
+                <VideoAnalyzerPlayer
+                  jobId={activePlayerJob.id}
+                  filename={activePlayerJob.filename}
+                  onClose={() => setActivePlayerJob(null)}
+                />
               )}
             </div>
           )}
@@ -696,6 +750,7 @@ export default function App() {
                   <button className="btn secondary" onClick={async () => { await apiFetch('/settings', { method: 'PUT', body: JSON.stringify({ pos_mode: 'cctv_only' }) }); loadCore(); }}>CCTV-Only Mode</button>
                   <button className="btn" onClick={async () => { await apiFetch('/settings', { method: 'PUT', body: JSON.stringify({ pos_mode: 'cctv_plus_pos' }) }); loadCore(); }}>CCTV + POS Mode</button>
                   <a className="btn secondary" href="/api/reports/events.csv"><Download size={14} style={{ verticalAlign: 'middle', marginRight: 4 }} />Export Events CSV</a>
+                  <a className="btn secondary" href={`/api/reports/summary.html?days=${daysWindow}`} target="_blank" rel="noreferrer">Printable Report (PDF)</a>
                 </div>
               </div>
               <div className="card">

@@ -149,7 +149,11 @@ def _serialize_camera(cam: Camera) -> dict[str, Any]:
         "last_frame_at": cam.last_frame_at.isoformat() if cam.last_frame_at else None,
         "last_error": (telem["last_error"] if telem else cam.last_error),
         "reconnect_count": cam.reconnect_count,
+        "capture_fps": telem["capture_fps"] if telem else 0.0,
+        "preview_fps": telem["preview_fps"] if telem else 0.0,
         "effective_fps": telem["effective_fps"] if telem else 0.0,
+        "frame_age_ms": telem["frame_age_ms"] if telem else 0.0,
+        "dropped_frames": telem["dropped_frames"] if telem else 0,
         "last_latency_ms": telem["last_latency_ms"] if telem else 0.0,
         "active_tracks": telem["active_tracks"] if telem else 0,
         "zone_counts": telem["zone_counts"] if telem else {},
@@ -696,6 +700,87 @@ def download_video_report(job_id: str, db: Session = Depends(get_db)):
     if not path.exists():
         raise HTTPException(status_code=404, detail="Report file missing.")
     return FileResponse(str(path), media_type="application/json", filename=path.name)
+
+
+@router.get("/videos/jobs/{job_id}/media")
+def stream_video_job_media(job_id: str, db: Session = Depends(get_db)):
+    """Serve the original uploaded video with HTTP Range seeking support."""
+    job = db.query(VideoJob).filter(VideoJob.id == job_id).first()
+    if not job or not Path(job.file_path).exists():
+        raise HTTPException(status_code=404, detail="Original video file not found.")
+    ext = Path(job.file_path).suffix.lower()
+    media_type = "video/mp4" if ext == ".mp4" else ("video/webm" if ext == ".webm" else "application/octet-stream")
+    return FileResponse(job.file_path, media_type=media_type)
+
+
+@router.get("/videos/jobs/{job_id}/tracks")
+def get_video_job_tracks(job_id: str):
+    """Return stored timestamped detections & event markers for synchronized video playback."""
+    path = REPORTS_DIR / f"tracks_{job_id}.json"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Synchronized overlay timeline not available for this job.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@router.get("/meta/overlay-palette")
+def get_overlay_palette() -> dict[str, str]:
+    from backend.app.vision.coco_classes import OVERLAY_PALETTE_HEX
+    return OVERLAY_PALETTE_HEX
+
+
+@router.get("/pairing/cert.crt")
+def download_local_tls_cert():
+    from backend.app.cameras.tls import CERT_FILE, ensure_local_tls_cert
+    from backend.app.cameras.pairing import detect_lan_ip
+    if not CERT_FILE.exists():
+        ensure_local_tls_cert(detect_lan_ip())
+    return FileResponse(str(CERT_FILE), media_type="application/x-x509-ca-cert", filename="edge_vision_local.crt")
+
+
+@router.get("/reports/summary.html", response_class=HTMLResponse)
+def export_printable_summary_report(days: int = Query(7, ge=1, le=365), db: Session = Depends(get_db)) -> str:
+    """Generate a printable / Save-as-PDF Owner Intelligence Report from real SQLite data."""
+    ana = get_overview_analytics(db, days=days)
+    k = ana["kpis"]
+    recent_events = db.query(Event).order_by(Event.timestamp.desc()).limit(30).all()
+    rows_html = "".join(
+        f"<tr><td>{e.timestamp.strftime('%Y-%m-%d %H:%M:%S') if e.timestamp else ''}</td>"
+        f"<td>{e.event_type}</td><td>{e.severity}</td><td>{e.fact_level}</td>"
+        f"<td>{e.review_status}</td><td>{e.summary}</td></tr>"
+        for e in recent_events
+    ) or "<tr><td colspan='6'>No recorded events in this period.</td></tr>"
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Edge Vision — Business Report ({days}d)</title>
+<style>
+body {{ font-family: system-ui, sans-serif; color:#0f172a; margin:32px; line-height:1.45; }}
+h1 {{ margin:0 0 4px; }} .meta {{ color:#475569; font-size:13px; margin-bottom:18px; }}
+.grid {{ display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin:18px 0; }}
+.kpi {{ border:1px solid #cbd5e1; border-radius:8px; padding:12px; }}
+.kpi .l {{ font-size:11px; color:#64748b; text-transform:uppercase; }}
+.kpi .v {{ font-size:22px; font-weight:700; margin-top:4px; }}
+.note {{ background:#f1f5f9; border-left:4px solid #0284c7; padding:10px 14px; margin:16px 0; font-size:13px; }}
+table {{ width:100%; border-collapse:collapse; font-size:12px; margin-top:14px; }}
+th, td {{ border:1px solid #cbd5e1; padding:6px 8px; text-align:left; }}
+th {{ background:#f8fafc; }}
+@media print {{ .no-print {{ display:none; }} }}
+</style></head><body>
+<button class="no-print" onclick="window.print()" style="float:right;padding:8px 14px;background:#0284c7;color:#fff;border:0;border-radius:6px;cursor:pointer;">Print / Save as PDF</button>
+<h1>Edge Vision — Store Operations Report</h1>
+<div class="meta">Window: Last {days} day(s) · Generated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')} · Mode: {ana['pos_mode']}</div>
+<div class="note"><strong>Data Quality &amp; Limitations:</strong> {ana['data_quality_note']} Unmatched events are flagged for human review and never represent automatic accusations.</div>
+<div class="grid">
+  <div class="kpi"><div class="l">Total Visits</div><div class="v">{k['total_visits']}</div></div>
+  <div class="kpi"><div class="l">Entries / Exits</div><div class="v">{k['entries']} / {k['exits']}</div></div>
+  <div class="kpi"><div class="l">Total Events</div><div class="v">{k['total_events']}</div></div>
+  <div class="kpi"><div class="l">Unreviewed Alerts</div><div class="v">{k['unreviewed_alerts']}</div></div>
+  <div class="kpi"><div class="l">Verified Purchases</div><div class="v">{k['verified_purchasing_visits']}</div></div>
+  <div class="kpi"><div class="l">Unknown Outcomes</div><div class="v">{k['unknown_purchase_visits']}</div></div>
+  <div class="kpi"><div class="l">POS Transactions</div><div class="v">{k['pos_transactions_total']}</div></div>
+  <div class="kpi"><div class="l">Verified Revenue</div><div class="v">{('PKR ' + f"{k['pos_revenue_verified']:,.0f}") if k['pos_revenue_verified'] is not None else 'No POS'}</div></div>
+</div>
+<h2>Recent Activity &amp; Events (Latest 30)</h2>
+<table><thead><tr><th>Timestamp</th><th>Type</th><th>Severity</th><th>Fact Level</th><th>Review</th><th>Summary</th></tr></thead><tbody>{rows_html}</tbody></table>
+</body></html>"""
 
 
 # ---------- QR Mobile Pairing ----------

@@ -88,6 +88,8 @@ class Track:
         return (float((self.bbox[0] + self.bbox[2]) * 0.5), float(self.bbox[3]))
 
     def to_dict(self) -> dict[str, Any]:
+        from backend.app.vision.coco_classes import class_color_hex
+
         return {
             "track_id": self.track_id,
             "bbox": [round(float(v), 1) for v in self.bbox],
@@ -96,23 +98,27 @@ class Track:
             "confidence": round(self.confidence, 3),
             "age": self.age,
             "hits": self.hits,
+            "confirmed": self.hits >= 2,
+            "color": class_color_hex(self.class_name),
         }
 
 
 class ByteTracker:
-    """Two-stage ByteTrack tracker with high/low confidence matching and occlusion grace period."""
+    """Two-stage ByteTrack tracker with class-aware matching, occlusion grace, and confirmation."""
 
     def __init__(
         self,
         track_high_thresh: float = 0.40,
-        track_low_thresh: float = 0.15,
+        track_low_thresh: float = 0.18,
         match_thresh: float = 0.25,
         max_lost_frames: int = 18,
+        min_hits_to_confirm: int = 2,
     ) -> None:
         self.track_high_thresh = track_high_thresh
         self.track_low_thresh = track_low_thresh
         self.match_thresh = match_thresh
         self.max_lost_frames = max_lost_frames
+        self.min_hits_to_confirm = min_hits_to_confirm
         self._next_id = 1
         self.tracks: list[Track] = []
 
@@ -120,7 +126,7 @@ class ByteTracker:
         self.tracks.clear()
         self._next_id = 1
 
-    def update(self, detections: list[Detection]) -> list[Track]:
+    def update(self, detections: list[Detection], return_unconfirmed: bool = False) -> list[Track]:
         # Predict existing tracks
         for trk in self.tracks:
             trk.predict()
@@ -131,8 +137,13 @@ class ByteTracker:
         active_boxes = np.array([t.bbox for t in self.tracks], dtype=np.float32) if self.tracks else np.zeros((0, 4), dtype=np.float32)
         high_boxes = np.array([d.bbox for d in high_dets], dtype=np.float32) if high_dets else np.zeros((0, 4), dtype=np.float32)
 
-        # Stage 1: match existing tracks with high-confidence detections
+        # Stage 1: match existing tracks with high-confidence detections (prefer same class)
         iou_high = _iou_matrix(active_boxes, high_boxes)
+        if iou_high.size > 0:
+            for ti, trk in enumerate(self.tracks):
+                for di, det in enumerate(high_dets):
+                    if trk.class_name != det.class_name:
+                        iou_high[ti, di] *= 0.25
         matched_1, unmatched_trks, unmatched_high = _greedy_match(iou_high, self.match_thresh)
         for ti, di in matched_1:
             self.tracks[ti].update(high_dets[di])
@@ -142,7 +153,7 @@ class ByteTracker:
             rem_boxes = np.array([self.tracks[i].bbox for i in unmatched_trks], dtype=np.float32)
             low_boxes = np.array([d.bbox for d in low_dets], dtype=np.float32)
             iou_low = _iou_matrix(rem_boxes, low_boxes)
-            matched_2, still_unmatched_rel, _ = _greedy_match(iou_low, 0.20)
+            matched_2, still_unmatched_rel, _ = _greedy_match(iou_low, 0.22)
             for ri, di in matched_2:
                 self.tracks[unmatched_trks[ri]].update(low_dets[di])
             unmatched_trks = [unmatched_trks[ri] for ri in still_unmatched_rel]
@@ -165,5 +176,7 @@ class ByteTracker:
         # Prune tracks lost for too long
         self.tracks = [t for t in self.tracks if t.time_since_update <= self.max_lost_frames]
 
-        # Return currently visible tracks
-        return [t for t in self.tracks if t.time_since_update == 0]
+        # Return visible tracks (confirmed only by default to suppress 1-frame hand/glitch false positives)
+        if return_unconfirmed:
+            return [t for t in self.tracks if t.time_since_update == 0]
+        return [t for t in self.tracks if t.time_since_update == 0 and (t.hits >= self.min_hits_to_confirm or t.confidence >= 0.78)]

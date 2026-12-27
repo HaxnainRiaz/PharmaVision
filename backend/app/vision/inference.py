@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 
 from backend.app.core.config import WEIGHTS_DIR, settings
-from backend.app.vision.coco_classes import COCO_CLASSES
+from backend.app.vision.coco_classes import CLASS_CONFIDENCE_THRESHOLDS, COCO_CLASSES, class_color_hex
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,7 @@ class Detection:
             "confidence": round(float(self.confidence), 4),
             "class_id": int(self.class_id),
             "class_name": self.class_name,
+            "color": class_color_hex(self.class_name),
         }
 
 
@@ -101,6 +102,36 @@ def _nms(boxes: np.ndarray, scores: np.ndarray, nms_thr: float) -> list[int]:
     return keep
 
 
+def _multiclass_nms(boxes: np.ndarray, scores: np.ndarray, class_ids: np.ndarray, nms_thr: float) -> list[int]:
+    """Class-aware NMS so a person overlapping a phone/bag/bottle doesn't suppress the object."""
+    keep_all: list[int] = []
+    for cid in np.unique(class_ids):
+        idxs = np.where(class_ids == cid)[0]
+        local_keep = _nms(boxes[idxs], scores[idxs], nms_thr)
+        keep_all.extend(int(idxs[i]) for i in local_keep)
+    keep_all.sort(key=lambda i: float(scores[i]), reverse=True)
+    return keep_all
+
+
+def _box_sanity_ok(class_name: str, x1: float, y1: float, x2: float, y2: float, w_orig: int, h_orig: int, conf: float) -> bool:
+    """Reject obvious single-object false positives (e.g., tiny hand blob misclassified as person)."""
+    bw = x2 - x1
+    bh = y2 - y1
+    if bw < 6 or bh < 6:
+        return False
+    frame_area = max(float(w_orig * h_orig), 1.0)
+    area_ratio = (bw * bh) / frame_area
+    if class_name == "person":
+        # Tiny low-confidence blobs (< 0.8% of frame) are typically hands/objects, not people
+        if area_ratio < 0.008 and conf < 0.72:
+            return False
+        # Extremely narrow horizontal slivers are rarely valid people
+        aspect = bh / max(bw, 1.0)
+        if aspect < 0.30 and conf < 0.75:
+            return False
+    return True
+
+
 def yolox_postprocess(
     raw_output: np.ndarray,
     ratio: float,
@@ -109,6 +140,7 @@ def yolox_postprocess(
     conf_thr: float = 0.35,
     nms_thr: float = 0.45,
     class_names: list[str] = COCO_CLASSES,
+    use_class_thresholds: bool = True,
 ) -> list[Detection]:
     """Convert YOLOX model output tensor into filtered Detection objects."""
     preds = _yolox_decode(raw_output, input_size)[0]
@@ -124,7 +156,8 @@ def yolox_postprocess(
 
     class_ids = scores.argmax(axis=1)
     class_scores = scores[np.arange(scores.shape[0]), class_ids]
-    valid = class_scores >= conf_thr
+    min_pre_thr = min(conf_thr, 0.20) if use_class_thresholds else conf_thr
+    valid = class_scores >= min_pre_thr
     if not np.any(valid):
         return []
 
@@ -132,20 +165,24 @@ def yolox_postprocess(
     class_scores = class_scores[valid]
     class_ids = class_ids[valid]
 
-    keep = _nms(boxes_xyxy, class_scores, nms_thr)
+    keep = _multiclass_nms(boxes_xyxy, class_scores, class_ids, nms_thr)
     h_orig, w_orig = orig_shape
     results: list[Detection] = []
     for idx in keep:
+        cid = int(class_ids[idx])
+        cname = class_names[cid] if 0 <= cid < len(class_names) else f"class_{cid}"
+        score = float(class_scores[idx])
+        req_thr = CLASS_CONFIDENCE_THRESHOLDS.get(cname, conf_thr) if use_class_thresholds else conf_thr
+        if score < req_thr:
+            continue
         x1, y1, x2, y2 = boxes_xyxy[idx]
         x1 = float(np.clip(x1, 0, w_orig))
         y1 = float(np.clip(y1, 0, h_orig))
         x2 = float(np.clip(x2, 0, w_orig))
         y2 = float(np.clip(y2, 0, h_orig))
-        if x2 <= x1 or y2 <= y1:
+        if not _box_sanity_ok(cname, x1, y1, x2, y2, w_orig, h_orig, score):
             continue
-        cid = int(class_ids[idx])
-        cname = class_names[cid] if 0 <= cid < len(class_names) else f"class_{cid}"
-        results.append(Detection(bbox=(x1, y1, x2, y2), confidence=float(class_scores[idx]), class_id=cid, class_name=cname))
+        results.append(Detection(bbox=(x1, y1, x2, y2), confidence=score, class_id=cid, class_name=cname))
     return results
 
 

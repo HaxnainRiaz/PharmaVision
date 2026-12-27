@@ -1,4 +1,4 @@
-"""Asynchronous uploaded-video analysis jobs sharing the live inference & event pipeline."""
+"""Asynchronous uploaded-video analysis jobs with resizing, deduplication & synced playback tracks."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import logging
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
 import cv2
@@ -68,8 +67,9 @@ class VideoJobManager:
             job.duration_seconds = round(duration_s, 2)
             db.commit()
 
-            # Sample frames at profile base_detection_fps (at least every 1s)
-            sample_fps = max(0.5, min(settings.profile.scheduler.base_detection_fps, 5.0))
+            # Downscale 4K/HD frames to profile analysis width before inference (fixes 1647ms/frame!)
+            max_w = max(480, settings.profile.scheduler.frame_substream_width)
+            sample_fps = max(1.0, min(settings.profile.scheduler.base_detection_fps, 4.0))
             step = max(1, int(round(fps / sample_fps))) if fps > 0 else 1
 
             zones: list[ZoneSpec] = []
@@ -84,21 +84,50 @@ class VideoJobManager:
             events_total = 0
             frame_idx = 0
             start_ts = job.started_at or datetime.now(timezone.utc)
+            seen_track_ids: set[int] = set()
+            timeline_samples: list[dict[str, Any]] = []
+            event_markers: list[dict[str, Any]] = []
 
             while not cancel.is_set():
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     break
                 if frame_idx % step == 0:
-                    dets, latency_ms = shared_engine.detect(frame)
+                    orig_h, orig_w = frame.shape[:2]
+                    if orig_w > max_w:
+                        sc = max_w / orig_w
+                        proc_frame = cv2.resize(frame, (max_w, int(round(orig_h * sc))), interpolation=cv2.INTER_AREA)
+                    else:
+                        proc_frame = frame
+                    ph, pw = proc_frame.shape[:2]
+
+                    dets, latency_ms = shared_engine.detect(proc_frame)
                     latencies.append(latency_ms)
                     detections_total += len(dets)
                     tracks = tracker.update(dets)
-                    video_sec = frame_idx / max(fps, 1.0)
+                    video_sec = round(frame_idx / max(fps, 1.0), 2)
                     evt_ts = start_ts + timedelta(seconds=video_sec)
 
+                    # Store normalized bboxes [0..1] for instant aspect-safe playback overlays
+                    norm_tracks = [
+                        {
+                            "track_id": t.track_id,
+                            "class_name": t.class_name,
+                            "confidence": round(t.confidence, 2),
+                            "bbox_norm": [
+                                round(float(t.bbox[0]) / max(pw, 1), 4),
+                                round(float(t.bbox[1]) / max(ph, 1), 4),
+                                round(float(t.bbox[2]) / max(pw, 1), 4),
+                                round(float(t.bbox[3]) / max(ph, 1), 4),
+                            ],
+                            "color": t.to_dict()["color"],
+                        }
+                        for t in tracks
+                    ]
+                    timeline_samples.append({"t": video_sec, "tracks": norm_tracks})
+
                     if zones:
-                        z_events = zone_tracker.evaluate(zones, tracks, frame.shape[1], frame.shape[0], evt_ts.timestamp())
+                        z_events = zone_tracker.evaluate(zones, tracks, pw, ph, evt_ts.timestamp())
                         for ze in z_events:
                             trk = ze.get("track")
                             rec = event_engine.record_event(
@@ -112,7 +141,8 @@ class VideoJobManager:
                                 severity=ze["severity"],
                                 confidence=trk.confidence if trk else 0.8,
                                 fact_level=ze["fact_level"],
-                                frame=frame,
+                                details={"video_seconds": video_sec, "class_name": trk.class_name if trk else None},
+                                frame=proc_frame,
                                 bbox=tuple(trk.bbox) if trk else None,
                                 source_job_id=job.id,
                                 timestamp=evt_ts,
@@ -120,27 +150,31 @@ class VideoJobManager:
                             )
                             if rec:
                                 events_total += 1
-                    elif tracks and frame_idx % (step * 5) == 0:
-                        # Emit concise activity summary events even when no zones are drawn yet
-                        classes = ", ".join(sorted({t.class_name for t in tracks}))
-                        rec = event_engine.record_event(
-                            db,
-                            event_type="video_object_activity",
-                            summary=f"[Video {video_sec:.1f}s] Detected {len(tracks)} object(s): {classes}",
-                            camera_id=job.camera_id,
-                            track_id=tracks[0].track_id,
-                            severity="info",
-                            confidence=max(t.confidence for t in tracks),
-                            fact_level="detected",
-                            details={"video_seconds": round(video_sec, 2), "tracks": [t.to_dict() for t in tracks]},
-                            frame=frame,
-                            bbox=tuple(tracks[0].bbox),
-                            source_job_id=job.id,
-                            timestamp=evt_ts,
-                            skip_cooldown=True,
-                        )
-                        if rec:
-                            events_total += 1
+                                event_markers.append({"id": rec.id, "t": video_sec, "event_type": rec.event_type, "summary": rec.summary, "severity": rec.severity})
+                    else:
+                        # Emit meaningful deduplicated events only when a confirmed track FIRST appears (capped)
+                        for trk in tracks:
+                            if trk.track_id not in seen_track_ids and events_total < 120:
+                                seen_track_ids.add(trk.track_id)
+                                rec = event_engine.record_event(
+                                    db,
+                                    event_type="track_observed",
+                                    summary=f"[Video {video_sec:.1f}s] Track #{trk.track_id} ({trk.class_name}) entered view.",
+                                    camera_id=job.camera_id,
+                                    track_id=trk.track_id,
+                                    severity="info",
+                                    confidence=trk.confidence,
+                                    fact_level="detected",
+                                    details={"video_seconds": video_sec, "class_name": trk.class_name},
+                                    frame=proc_frame,
+                                    bbox=tuple(trk.bbox),
+                                    source_job_id=job.id,
+                                    timestamp=evt_ts,
+                                    skip_cooldown=True,
+                                )
+                                if rec:
+                                    events_total += 1
+                                    event_markers.append({"id": rec.id, "t": video_sec, "event_type": rec.event_type, "summary": rec.summary, "severity": rec.severity})
 
                     job.processed_frames = frame_idx + 1
                     job.detections_count = detections_total
@@ -169,8 +203,18 @@ class VideoJobManager:
             job.inference_engine = eng_status.get("engine")
             job.completed_at = datetime.now(timezone.utc)
 
-            # Save downloadable JSON report
             REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+            # Save synced overlay timeline for instant playback without re-running inference
+            tracks_path = REPORTS_DIR / f"tracks_{job.id}.json"
+            tracks_payload = {
+                "job_id": job.id,
+                "duration_seconds": job.duration_seconds,
+                "sample_fps": sample_fps,
+                "samples": timeline_samples,
+                "markers": event_markers,
+            }
+            tracks_path.write_text(json.dumps(tracks_payload), encoding="utf-8")
+
             report_path = REPORTS_DIR / f"video_report_{job.id}.json"
             job_events = db.query(Event).filter(Event.source_job_id == job.id).order_by(Event.timestamp.asc()).all()
             report: dict[str, Any] = {
@@ -183,6 +227,7 @@ class VideoJobManager:
                 "events_count": job.events_count,
                 "inference_engine": job.inference_engine,
                 "avg_latency_ms": job.avg_latency_ms,
+                "tracks_file": tracks_path.name,
                 "events": [
                     {
                         "id": e.id,
