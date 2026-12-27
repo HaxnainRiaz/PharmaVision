@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.0",
+  "models": [
+    {
+      "id": "yolox-nano-416",
+      "name": "YOLOX-Nano (COCO 80)",
+      "filename": "yolox_nano.onnx",
+      "format": "onnx",
+      "input_size": [
+        416,
+        416
+      ],
+      "version": "0.1.1rc0",
+      "license": "Apache-2.0",
+      "source_url": "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx",
+      "sha256": "c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d",
+      "size_mb": 3.49,
+      "status": "baseline_verified_pending_bench",
+      "custom_pharmacy_trained": false,
+      "notes": "Official pretrained COCO weights. Does NOT natively include medicine boxes, blister packs, cash drawers, or currency."
+    },
+    {
+      "id": "nanodet-plus-m-416",
+      "name": "NanoDet-Plus-m (Optional Benchmark)",
+      "filename": "nanodet_plus_m_416.onnx",
+      "format": "onnx",
+      "input_size": [
+        416,
+        416
+      ],
+      "version": "1.0.0",
+      "license": "Apache-2.0",
+      "source_url": "https://github.com/RangiLyu/nanodet",
+      "sha256": null,
+      "size_mb": null,
+      "status": "optional_not_downloaded",
+      "custom_pharmacy_trained": false,
+      "notes": "Optional comparison detector for future benchmarking."
+    }
+  ]
+}
